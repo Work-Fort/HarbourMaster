@@ -1,0 +1,26 @@
+#!/bin/bash -e
+
+if [ -f /run/secrets/rails_master_key ]; then
+  export RAILS_MASTER_KEY=$(cat /run/secrets/rails_master_key)
+fi
+
+if [ -n "$DATABASE_URL" ]; then
+  echo "Waiting for database..."
+  DB_HOST=$(ruby -e "require 'uri'; puts URI(ENV['DATABASE_URL']).host")
+  DB_PORT=$(ruby -e "require 'uri'; puts URI(ENV['DATABASE_URL']).port || 5432")
+  timeout=30
+  while ! pg_isready -h "$DB_HOST" -p "$DB_PORT" -q 2>/dev/null; do
+    timeout=$((timeout - 1))
+    if [ $timeout -le 0 ]; then
+      echo "Database not available after 30 seconds, proceeding anyway"
+      break
+    fi
+    sleep 1
+  done
+fi
+
+if [ "${@: -2:1}" == "./bin/rails" ] && [ "${@: -1:1}" == "server" ]; then
+  ./bin/rails db:prepare
+fi
+
+exec "${@}"
