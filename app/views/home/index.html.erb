@@ -1,0 +1,30 @@
+<div class="max-w-2xl mx-auto mt-16 px-4">
+  <h1 class="text-3xl font-bold mb-6">Docker Deployment</h1>
+
+  <div class="space-y-4">
+    <section class="p-4 bg-gray-50 rounded-lg">
+      <h2 class="text-lg font-semibold mb-2">Status</h2>
+      <p class="text-green-700">Application is running.</p>
+      <p class="text-sm text-gray-500">Version: <%= Rails.application.config.version %></p>
+    </section>
+
+    <section class="p-4 bg-gray-50 rounded-lg">
+      <h2 class="text-lg font-semibold mb-2">API Endpoints</h2>
+      <ul class="space-y-1 text-sm font-mono">
+        <li>GET  /api/v1/health</li>
+        <li>POST /api/v1/echo</li>
+        <li>POST /api/v1/job</li>
+        <li>POST /api/v1/notification</li>
+      </ul>
+    </section>
+
+    <section class="p-4 bg-gray-50 rounded-lg" data-controller="ping">
+      <h2 class="text-lg font-semibold mb-2">Health Check</h2>
+      <button data-action="click->ping#check"
+              class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">
+        Ping API
+      </button>
+      <pre data-ping-target="output" class="mt-2 text-sm bg-white p-2 rounded border hidden"></pre>
+    </section>
+  </div>
+</div>
