@@ -1,0 +1,12 @@
+tls:
+  certificates:
+    - certFile: /certs/cert.pem
+      keyFile: /certs/key.pem
+
+http:
+  middlewares:
+    api-ratelimit:
+      rateLimit:
+        average: 30
+        burst: 50
+        period: 1m

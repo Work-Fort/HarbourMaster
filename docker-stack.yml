@@ -1,0 +1,116 @@
+version: "3.8"
+
+services:
+  traefik:
+    image: traefik:v3.6
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - certs:/certs:ro
+    networks:
+      - traefik_public
+    deploy:
+      placement:
+        constraints:
+          - node.role == manager
+
+  web:
+    image: docker-deployment:latest
+    environment:
+      RAILS_ENV: production
+      DATABASE_URL: postgres://docker_deployment:${POSTGRES_PASSWORD}@db:5432/docker_deployment_production
+      RAILS_LOG_TO_STDOUT: "1"
+      RAILS_SERVE_STATIC_FILES: "1"
+    secrets:
+      - rails_master_key
+    networks:
+      - traefik_public
+      - internal
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.services.web.loadbalancer.server.port=80"
+        - "traefik.http.routers.web.rule=Host(`${APP_DOMAIN}`)"
+        - "traefik.http.routers.web.entrypoints=websecure"
+        - "traefik.http.routers.web.tls=true"
+        - "traefik.http.routers.web.service=web"
+        - "traefik.http.routers.web-api.rule=Host(`${APP_DOMAIN}`) && PathPrefix(`/api`)"
+        - "traefik.http.routers.web-api.entrypoints=websecure"
+        - "traefik.http.routers.web-api.tls=true"
+        - "traefik.http.routers.web-api.middlewares=api-ratelimit@file"
+        - "traefik.http.routers.web-api.service=web"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/up"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+  worker:
+    image: docker-deployment:latest
+    command: ["./bin/jobs"]
+    environment:
+      RAILS_ENV: production
+      DATABASE_URL: postgres://docker_deployment:${POSTGRES_PASSWORD}@db:5432/docker_deployment_production
+      RAILS_LOG_TO_STDOUT: "1"
+    secrets:
+      - rails_master_key
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: docker_deployment
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: docker_deployment_production
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    deploy:
+      placement:
+        constraints:
+          - node.role == manager
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docker_deployment"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+networks:
+  traefik_public:
+    driver: overlay
+  internal:
+    driver: overlay
+    internal: true
+
+volumes:
+  postgres_data:
+  postgres_backups:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/backups/postgres
+  certs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/certs
+
+secrets:
+  rails_master_key:
+    external: true
