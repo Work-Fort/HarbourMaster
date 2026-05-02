@@ -35,7 +35,9 @@ This document describes the full architecture of the Docker Deployment project: 
   - [5.5 Testing Approach](#55-testing-approach)
 - [6. Security Considerations](#6-security-considerations)
 - [7. Technology Stack](#7-technology-stack)
-- [8. Network Architecture](#8-network-architecture)
+- [8. Gem Dependencies](#8-gem-dependencies)
+- [9. Packaging & Distribution](#9-packaging--distribution)
+- [10. Network Architecture](#10-network-architecture)
 
 ---
 
@@ -630,12 +632,116 @@ The HTTP provider approach is more secure than shared volume mounts:
 | Backups (planned)  | Barman                       | —        | PITR, incremental backups, backup verification   |
 | CI/CD              | GitHub Actions               | —        | Automated testing and image builds               |
 | Container Registry | GHCR                         | —        | Docker image storage and distribution            |
+| Testing            | RSpec 8.0 + Capybara + Cuprite | —      | Admin microservice testing                       |
+| HTTP Client        | Faraday 2.14                 | —        | API calls to Docker/Traefik                      |
+| Domain Types       | dry-struct, dry-monads, dry-types | —   | Hexagonal domain objects                         |
+| Queue Monitoring   | mission_control-jobs 1.1     | —        | Solid Queue dashboard                            |
 | Ruby Version       | Ruby (via mise)              | 4.0.3    | Application runtime                             |
 | OS                 | Ubuntu                       | 24.04    | Host operating system                            |
 
 ---
 
-## 8. Network Architecture
+## 8. Gem Dependencies
+
+Document the chosen gems for the admin microservice, organized by purpose.
+
+### HTTP & API
+
+- **faraday** (~> 2.14) — HTTP client for Traefik HTTP provider and Docker Engine API. Community standard, 1.17B downloads, rich middleware ecosystem.
+
+### Docker Integration
+
+- **docker-api** (~> 2.4) — Ruby client for Docker Engine API. Standard choice, maintained. Note: Docker Engine v29 requires API version >= 1.44.
+- For Swarm-specific operations, may hit Engine API directly via Faraday over Unix socket for better ergonomics.
+
+### Hexagonal Architecture / Domain
+
+- **dry-struct** (~> 1.8) — Typed value objects and entities
+- **dry-monads** (~> 1.10) — Result/Maybe monads for service return types
+- **dry-types** (~> 1.9) — Type system underpinning dry-struct
+
+### Testing
+
+- **rspec-rails** (~> 8.0) — Testing framework. Chosen over Minitest for dry-rb ecosystem alignment and better hexagonal testing patterns (shared_examples, custom matchers for ports/adapters).
+- **capybara** (~> 3.40) — System/integration testing
+- **cuprite** — CDP-based Capybara driver (replaces Selenium). Faster, no browser driver binaries.
+- **combustion** (~> 1.5) — Testing Rails engines in isolation
+
+### Monitoring
+
+- **mission_control-jobs** (~> 1.1) — Official 37signals Solid Queue monitoring dashboard. Production-proven (Basecamp, HEY).
+
+### PostgreSQL/Barman
+
+- **pg** (~> 1.6) — PostgreSQL adapter (standard)
+- No Barman gem — rbarman abandoned (2017). Thin CLI wrapper via Open3.capture3.
+
+### Traefik Config
+
+- No gem needed — Ruby's built-in YAML.dump / ERB templates sufficient for generating Traefik dynamic config.
+
+> **Note:** The main Rails app (docker-deployment) uses Minitest (Rails default). The admin microservice uses RSpec for dry-rb ecosystem alignment. They are separate codebases.
+
+---
+
+## 9. Packaging & Distribution
+
+### Engine Gems
+
+Each engine will be published as an independent Ruby gem:
+
+- `swarm_admin-postgres` — PostgreSQL/Barman management engine
+- `swarm_admin-traefik` — Traefik configuration management engine
+- `swarm_admin-apps` — Application/service management engine
+
+This allows users to:
+
+- Use individual engines in their own Rails apps
+- Compose only the engines they need
+- Version engines independently
+
+### Docker Image
+
+A full-stack Docker image will also be published containing:
+
+- The admin Rails app with all three engines pre-configured
+- All dependencies (Barman CLI, pg_isready, etc.)
+- Ready to deploy into an existing Docker Swarm
+
+The Docker image provides a batteries-included option, while the gems provide flexibility for custom setups.
+
+### Gem Structure
+
+Each engine gem follows Rails engine conventions:
+
+```
+swarm_admin-traefik/
+  lib/
+    swarm_admin/
+      traefik/
+        engine.rb
+    swarm_admin-traefik.rb
+  app/
+    controllers/swarm_admin/traefik/
+    domain/swarm_admin/traefik/
+    adapters/swarm_admin/traefik/
+    models/swarm_admin/traefik/
+    views/swarm_admin/traefik/
+  config/
+    routes.rb
+  spec/
+  swarm_admin-traefik.gemspec
+```
+
+### Versioning
+
+- Engines follow semver independently
+- The full-stack Docker image pins specific engine versions
+- A meta-gem `swarm_admin` could bundle all engines for convenience
+
+---
+
+## 10. Network Architecture
 
 ### Docker Networks
 
