@@ -50,7 +50,7 @@ This repository contains two things:
 
 2. **Infrastructure and deployment configuration** — Docker Swarm stack definitions, Traefik proxy config, deployment scripts, CI/CD workflows, and comprehensive deployment documentation. These are the primary deliverables of this project.
 
-The dummy app exists solely to prove that the infrastructure works end-to-end. The real production application will be the SwarmAdmin microservice (see [ADMIN_SERVICE_PLAN.md](ADMIN_SERVICE_PLAN.md)).
+The dummy app exists solely to prove that the infrastructure works end-to-end. The real production application will be the **HarbourMaster** admin microservice (see [ADMIN_SERVICE_PLAN.md](ADMIN_SERVICE_PLAN.md)), which manages Docker Swarm infrastructure through a unified dashboard.
 
 The project deploys to a **single bare-metal Ubuntu 24.04 server** running **Docker Swarm in single-node mode**. The Swarm is initialized with `--advertise-addr 127.0.0.1` so that management traffic is bound to loopback and no external nodes can join.
 
@@ -99,7 +99,7 @@ docker swarm init --advertise-addr 127.0.0.1
 
 ### 2.2 Application Stack (Dummy / Test Harness)
 
-The current Rails application is a **dummy/reference app** — a deployment test harness built with **Rails 8.1.3** and **Hotwire** (Turbo + Stimulus). It is not a production application. Its purpose is to validate every layer of the deployment infrastructure:
+The current Rails application is a **dummy/reference app** — both a deployment test harness and a **reference implementation** showing the canonical way to deploy a Rails application with HarbourMaster. Built with **Rails 8.1.3** and **Hotwire** (Turbo + Stimulus), it is not a production application. Its purpose is to validate every layer of the deployment infrastructure and to demonstrate the deployment patterns that any HarbourMaster-managed Rails application should follow:
 
 - **Sample API endpoints** (`/api/health`, `/api/echo`, `/api/jobs`, `/api/notifications`) — validate Traefik routing, rate limiting, and request forwarding
 - **A background job** (`DataCleanupJob`) — validates Solid Queue worker deployment and job execution
@@ -115,7 +115,9 @@ The key architectural decision demonstrated by the dummy app is the use of Rails
 
 All three adapters share the single PostgreSQL database. The project originally configured separate databases for each adapter (Rails 8.1 default) but consolidated to a single-database setup to simplify the Docker deployment. Explicit migrations for the Solid Queue, Solid Cache, and Solid Cable tables are included in the main migration set rather than relying on the adapters' default schema files.
 
-The real production application will be the **SwarmAdmin microservice** (documented in [ADMIN_SERVICE_PLAN.md](ADMIN_SERVICE_PLAN.md)), which will use this same infrastructure pattern for its own deployment.
+The dummy app demonstrates the deployment patterns that any HarbourMaster-managed Rails application should follow: Docker multi-stage build, health check endpoint, entrypoint with DB readiness check, Solid Queue worker process, Traefik routing labels, rolling updates, and encrypted credentials via Docker secrets.
+
+The real production application will be the **HarbourMaster** admin microservice (documented in [ADMIN_SERVICE_PLAN.md](ADMIN_SERVICE_PLAN.md)), which will use this same infrastructure pattern for its own deployment.
 
 ### 2.3 Service Topology
 
@@ -212,7 +214,7 @@ Deployment is currently manual: pull or build the image on the server, then run 
 
 ### 3.1 Motivation
 
-The process type split applies to **any Rails application** deployed via this infrastructure, not just the dummy app. The dummy app validates the pattern; the SwarmAdmin microservice (and any future production apps) will use the same approach.
+The process type split applies to **any Rails application** deployed via this infrastructure, not just the dummy app. The dummy app validates the pattern; HarbourMaster (and any future production apps) will use the same approach.
 
 The current architecture runs a single `web` service that handles both HTML views and API requests. As an application grows, separating these concerns provides:
 
@@ -653,7 +655,7 @@ SSO configuration stored in Rails credentials:
 saml:
   idp_sso_target_url: https://login.example.com/saml
   idp_cert_fingerprint: AB:CD:...
-  sp_entity_id: swarm-admin
+  sp_entity_id: harbour-master
 oidc:
   issuer: https://accounts.google.com
   client_id: xxx
@@ -813,9 +815,9 @@ Document the chosen gems for the admin microservice, organized by purpose.
 
 Each engine will be published as an independent Ruby gem:
 
-- `swarm_admin-postgres` — PostgreSQL/Barman management engine
-- `swarm_admin-traefik` — Traefik configuration management engine
-- `swarm_admin-apps` — Application/service management engine
+- `harbour_master-postgres` — PostgreSQL/Barman management engine
+- `harbour_master-traefik` — Traefik configuration management engine
+- `harbour_master-apps` — Application/service management engine
 
 This allows users to:
 
@@ -838,29 +840,29 @@ The Docker image provides a batteries-included option, while the gems provide fl
 Each engine gem follows Rails engine conventions:
 
 ```
-swarm_admin-traefik/
+harbour_master-traefik/
   lib/
-    swarm_admin/
+    harbour_master/
       traefik/
         engine.rb
-    swarm_admin-traefik.rb
+    harbour_master-traefik.rb
   app/
-    controllers/swarm_admin/traefik/
-    domain/swarm_admin/traefik/
-    adapters/swarm_admin/traefik/
-    models/swarm_admin/traefik/
-    views/swarm_admin/traefik/
+    controllers/harbour_master/traefik/
+    domain/harbour_master/traefik/
+    adapters/harbour_master/traefik/
+    models/harbour_master/traefik/
+    views/harbour_master/traefik/
   config/
     routes.rb
   spec/
-  swarm_admin-traefik.gemspec
+  harbour_master-traefik.gemspec
 ```
 
 ### Versioning
 
 - Engines follow semver independently
 - The full-stack Docker image pins specific engine versions
-- A meta-gem `swarm_admin` could bundle all engines for convenience
+- A meta-gem `harbour_master` could bundle all engines for convenience
 
 ---
 

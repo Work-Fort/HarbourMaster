@@ -1,6 +1,6 @@
 # Admin Microservice Implementation Plan
 
-A comprehensive implementation plan for the Swarm Admin microservice: a Rails application with three mountable engines (Postgres, Traefik, Apps) following hexagonal architecture. The service manages Docker Swarm infrastructure through a unified dashboard with live updates via Hotwire.
+A comprehensive implementation plan for the HarbourMaster microservice: a Rails application with three mountable engines (Postgres, Traefik, Apps) following hexagonal architecture. The service manages Docker Swarm infrastructure through a unified dashboard with live updates via Hotwire.
 
 ---
 
@@ -25,7 +25,7 @@ A comprehensive implementation plan for the Swarm Admin microservice: a Rails ap
 
 ## 1. Project Scaffolding
 
-The admin microservice lives at `/home/kazw/Work/swarm-admin`, a sibling directory to the main `docker-deployment` project. It is a separate Git repository with its own Gemfile, credentials, and deployment lifecycle.
+The admin microservice lives at `/home/kazw/Work/harbour-master`, a sibling directory to the main `docker-deployment` project. It is a separate Git repository with its own Gemfile, credentials, and deployment lifecycle.
 
 ### 1.1 Rails New
 
@@ -33,7 +33,7 @@ Generate a lean Rails application, skipping components that are not needed:
 
 ```bash
 cd /home/kazw/Work
-rails new swarm-admin \
+rails new harbour-master \
   --skip-test \
   --skip-action-mailbox \
   --skip-action-text \
@@ -60,7 +60,7 @@ Flag rationale:
 Pin Ruby 4.0.3 via mise:
 
 ```bash
-cd /home/kazw/Work/swarm-admin
+cd /home/kazw/Work/harbour-master
 mise use ruby@4.0.3
 ```
 
@@ -123,7 +123,7 @@ gem "omniauth_openid_connect", "~> 0.8"
 ### 1.5 Git Init
 
 ```bash
-cd /home/kazw/Work/swarm-admin
+cd /home/kazw/Work/harbour-master
 git init
 git add .
 git commit -m "Initial Rails scaffold"
@@ -138,15 +138,15 @@ Three mountable Rails engines encapsulate the three infrastructure domains. Each
 ### 2.1 Generate Engines
 
 ```bash
-cd /home/kazw/Work/swarm-admin
+cd /home/kazw/Work/harbour-master
 
-rails plugin new engines/swarm_admin-postgres \
+rails plugin new engines/harbour_master-postgres \
   --mountable --skip-test --full
 
-rails plugin new engines/swarm_admin-traefik \
+rails plugin new engines/harbour_master-traefik \
   --mountable --skip-test --full
 
-rails plugin new engines/swarm_admin-apps \
+rails plugin new engines/harbour_master-apps \
   --mountable --skip-test --full
 ```
 
@@ -155,9 +155,9 @@ rails plugin new engines/swarm_admin-apps \
 ```ruby
 # config/routes.rb
 Rails.application.routes.draw do
-  mount SwarmAdmin::Postgres::Engine, at: "/postgres"
-  mount SwarmAdmin::Traefik::Engine, at: "/traefik"
-  mount SwarmAdmin::Apps::Engine, at: "/apps"
+  mount HarbourMaster::Postgres::Engine, at: "/postgres"
+  mount HarbourMaster::Traefik::Engine, at: "/traefik"
+  mount HarbourMaster::Apps::Engine, at: "/apps"
 
   root "dashboard#show"
 end
@@ -168,14 +168,14 @@ end
 Each engine gets a gemspec configured for eventual publishing:
 
 ```ruby
-# engines/swarm_admin-traefik/swarm_admin-traefik.gemspec
+# engines/harbour_master-traefik/harbour_master-traefik.gemspec
 Gem::Specification.new do |spec|
-  spec.name        = "swarm_admin-traefik"
-  spec.version     = SwarmAdmin::Traefik::VERSION
+  spec.name        = "harbour_master-traefik"
+  spec.version     = HarbourMaster::Traefik::VERSION
   spec.authors     = ["Kaz Walker"]
   spec.email       = ["the.kaz.walker@gmail.com"]
-  spec.homepage    = "https://github.com/kazw/swarm_admin-traefik"
-  spec.summary     = "Traefik configuration management engine for Swarm Admin"
+  spec.homepage    = "https://github.com/kazw/harbour_master-traefik"
+  spec.summary     = "Traefik configuration management engine for HarbourMaster"
   spec.description = "Rails engine providing dynamic Traefik configuration " \
                      "management via HTTP provider, with UI and audit trail."
   spec.license     = "MIT"
@@ -194,9 +194,9 @@ end
 
 ```ruby
 # Gemfile
-gem "swarm_admin-postgres", path: "engines/swarm_admin-postgres"
-gem "swarm_admin-traefik", path: "engines/swarm_admin-traefik"
-gem "swarm_admin-apps", path: "engines/swarm_admin-apps"
+gem "harbour_master-postgres", path: "engines/harbour_master-postgres"
+gem "harbour_master-traefik", path: "engines/harbour_master-traefik"
+gem "harbour_master-apps", path: "engines/harbour_master-apps"
 ```
 
 ---
@@ -208,30 +208,30 @@ Each engine follows a consistent directory layout that separates domain logic (P
 ### 3.1 Layout Per Engine
 
 ```
-engines/swarm_admin-<name>/
+engines/harbour_master-<name>/
   app/
-    controllers/swarm_admin/<name>/       # Inbound adapters (thin controllers)
-    views/swarm_admin/<name>/             # Inbound adapters (UI templates)
-    domain/swarm_admin/<name>/            # Core business logic (POROs)
+    controllers/harbour_master/<name>/       # Inbound adapters (thin controllers)
+    views/harbour_master/<name>/             # Inbound adapters (UI templates)
+    domain/harbour_master/<name>/            # Core business logic (POROs)
       ports/                              # Interface definitions (Ruby modules)
       services/                           # Domain services (orchestrate logic)
       entities/                           # Value objects, aggregates
       types/                              # dry-types definitions
-    adapters/swarm_admin/<name>/          # Outbound adapters (infrastructure)
-    models/swarm_admin/<name>/            # Active Record (persistence only)
+    adapters/harbour_master/<name>/          # Outbound adapters (infrastructure)
+    models/harbour_master/<name>/            # Active Record (persistence only)
   config/
     routes.rb
   lib/
-    swarm_admin/
+    harbour_master/
       <name>/
         engine.rb
-    swarm_admin-<name>.rb
+    harbour_master-<name>.rb
   spec/
     domain/
     adapters/
     controllers/
     system/
-  swarm_admin-<name>.gemspec
+  harbour_master-<name>.gemspec
 ```
 
 ### 3.2 Autoload Configuration
@@ -239,22 +239,22 @@ engines/swarm_admin-<name>/
 The `app/domain` directory is not autoloaded by Rails by default. Each engine must register it explicitly:
 
 ```ruby
-# engines/swarm_admin-traefik/lib/swarm_admin/traefik/engine.rb
-module SwarmAdmin
+# engines/harbour_master-traefik/lib/harbour_master/traefik/engine.rb
+module HarbourMaster
   module Traefik
     class Engine < ::Rails::Engine
-      isolate_namespace SwarmAdmin::Traefik
+      isolate_namespace HarbourMaster::Traefik
 
-      initializer "swarm_admin.traefik.autoload_domain" do |app|
+      initializer "harbour_master.traefik.autoload_domain" do |app|
         domain_path = root.join("app", "domain")
-        Rails.autoloaders.main.push_dir(domain_path, namespace: SwarmAdmin::Traefik)
+        Rails.autoloaders.main.push_dir(domain_path, namespace: HarbourMaster::Traefik)
       end
     end
   end
 end
 ```
 
-This ensures that `SwarmAdmin::Traefik::Domain::Ports::ProxyConfigProvider` resolves from `app/domain/swarm_admin/traefik/domain/ports/proxy_config_provider.rb` without require statements.
+This ensures that `HarbourMaster::Traefik::Domain::Ports::ProxyConfigProvider` resolves from `app/domain/harbour_master/traefik/domain/ports/proxy_config_provider.rb` without require statements.
 
 ### 3.3 Dependency Direction
 
@@ -280,8 +280,8 @@ Controllers (inbound) ──▶ Domain Services ──▶ Ports (interfaces)
 **Port: `ProxyConfigProvider`**
 
 ```ruby
-# engines/swarm_admin-traefik/app/domain/swarm_admin/traefik/ports/proxy_config_provider.rb
-module SwarmAdmin
+# engines/harbour_master-traefik/app/domain/harbour_master/traefik/ports/proxy_config_provider.rb
+module HarbourMaster
   module Traefik
     module Ports
       module ProxyConfigProvider
@@ -316,7 +316,7 @@ end
 
 ```ruby
 # entities/route.rb
-module SwarmAdmin
+module HarbourMaster
   module Traefik
     module Entities
       class Route < Dry::Struct
@@ -379,8 +379,8 @@ Implements `ProxyConfigProvider` by reading/writing configuration from the datab
 **Port: `ContainerOrchestrator`**
 
 ```ruby
-# engines/swarm_admin-apps/app/domain/swarm_admin/apps/ports/container_orchestrator.rb
-module SwarmAdmin
+# engines/harbour_master-apps/app/domain/harbour_master/apps/ports/container_orchestrator.rb
+module HarbourMaster
   module Apps
     module Ports
       module ContainerOrchestrator
@@ -475,8 +475,8 @@ end
 **Adapter: `DockerSwarmAdapter`**
 
 ```ruby
-# engines/swarm_admin-apps/app/adapters/swarm_admin/apps/docker_swarm_adapter.rb
-module SwarmAdmin
+# engines/harbour_master-apps/app/adapters/harbour_master/apps/docker_swarm_adapter.rb
+module HarbourMaster
   module Apps
     class DockerSwarmAdapter
       include Ports::ContainerOrchestrator
@@ -560,8 +560,8 @@ Docker Engine API v1.44+ is required (Docker 29.x ships API 1.47). The `docker-a
 **Port: `BackupManager`**
 
 ```ruby
-# engines/swarm_admin-postgres/app/domain/swarm_admin/postgres/ports/backup_manager.rb
-module SwarmAdmin
+# engines/harbour_master-postgres/app/domain/harbour_master/postgres/ports/backup_manager.rb
+module HarbourMaster
   module Postgres
     module Ports
       module BackupManager
@@ -652,8 +652,8 @@ end
 **Adapter: `BarmanAdapter`**
 
 ```ruby
-# engines/swarm_admin-postgres/app/adapters/swarm_admin/postgres/barman_adapter.rb
-module SwarmAdmin
+# engines/harbour_master-postgres/app/adapters/harbour_master/postgres/barman_adapter.rb
+module HarbourMaster
   module Postgres
     class BarmanAdapter
       include Ports::BackupManager
@@ -776,8 +776,8 @@ providers:
 ### 5.3 Provider Controller
 
 ```ruby
-# engines/swarm_admin-traefik/app/controllers/swarm_admin/traefik/provider_controller.rb
-module SwarmAdmin
+# engines/harbour_master-traefik/app/controllers/harbour_master/traefik/provider_controller.rb
+module HarbourMaster
   module Traefik
     class ProviderController < ActionController::API
       before_action :verify_internal_network
@@ -831,7 +831,7 @@ Every configuration change is persisted with a version number, timestamp, and th
 # Migration
 class CreateTraefikConfigurations < ActiveRecord::Migration[8.1]
   def change
-    create_table :swarm_admin_traefik_configurations do |t|
+    create_table :harbour_master_traefik_configurations do |t|
       t.integer :version, null: false
       t.jsonb :config_data, null: false, default: {}
       t.string :created_by, null: false
@@ -840,8 +840,8 @@ class CreateTraefikConfigurations < ActiveRecord::Migration[8.1]
       t.timestamps
     end
 
-    add_index :swarm_admin_traefik_configurations, :version, unique: true
-    add_index :swarm_admin_traefik_configurations, :active
+    add_index :harbour_master_traefik_configurations, :version, unique: true
+    add_index :harbour_master_traefik_configurations, :active
   end
 end
 ```
@@ -952,8 +952,8 @@ RUN apt-get update -qq && \
 A thin wrapper around `Open3.capture3` that provides a clean interface and Result monad returns:
 
 ```ruby
-# engines/swarm_admin-postgres/app/adapters/swarm_admin/postgres/barman_cli.rb
-module SwarmAdmin
+# engines/harbour_master-postgres/app/adapters/harbour_master/postgres/barman_cli.rb
+module HarbourMaster
   module Postgres
     class BarmanCli
       include Dry::Monads[:result]
@@ -1451,7 +1451,7 @@ The admin application uses a sidebar + top nav layout:
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Swarm Admin</title>
+  <title>HarbourMaster</title>
   <%= csrf_meta_tags %>
   <%= csp_meta_tag %>
   <%= stylesheet_link_tag "application" %>
@@ -1459,7 +1459,7 @@ The admin application uses a sidebar + top nav layout:
 </head>
 <body>
   <void-nav-bar position="top">
-    <span slot="brand">Swarm Admin</span>
+    <span slot="brand">HarbourMaster</span>
     <void-nav-item href="<%= root_path %>">Dashboard</void-nav-item>
     <void-nav-item href="<%= postgres_path %>">Postgres</void-nav-item>
     <void-nav-item href="<%= traefik_path %>">Traefik</void-nav-item>
@@ -1554,7 +1554,7 @@ Critical real-time features use Turbo Streams:
 
 ```ruby
 # Log tailing via Turbo Stream
-# app/controllers/swarm_admin/apps/logs_controller.rb
+# app/controllers/harbour_master/apps/logs_controller.rb
 def show
   service_name = params[:service_name]
   response.headers["Content-Type"] = "text/vnd.turbo-stream.html"
@@ -1563,7 +1563,7 @@ def show
   adapter.stream_logs(service_name, follow: true).each do |line|
     render turbo_stream: turbo_stream.append(
       "log-output",
-      partial: "swarm_admin/apps/logs/line",
+      partial: "harbour_master/apps/logs/line",
       locals: { line: line }
     )
   end
@@ -1587,10 +1587,10 @@ The admin service is added to the existing `docker-stack.yml` as a new service, 
 ```yaml
 # Addition to docker-stack.yml
   admin:
-    image: swarm-admin:latest
+    image: harbour-master:latest
     environment:
       RAILS_ENV: production
-      DATABASE_URL: postgres://docker_deployment:${POSTGRES_PASSWORD}@db:5432/swarm_admin_production
+      DATABASE_URL: postgres://docker_deployment:${POSTGRES_PASSWORD}@db:5432/harbour_master_production
       RAILS_LOG_TO_STDOUT: "1"
       ADMIN_ALLOWED_CIDRS: "${ADMIN_ALLOWED_CIDRS:-}"
     secrets:
@@ -1630,13 +1630,13 @@ The admin service is added to the existing `docker-stack.yml` as a new service, 
 
 **Manager node constraint** — `node.role == manager` is mandatory because only manager nodes can execute Swarm management API calls. On a single-node Swarm this constraint is always satisfied.
 
-**Separate database** — The admin service uses its own database (`swarm_admin_production`) rather than sharing the application database. This requires an init script on the PostgreSQL container:
+**Separate database** — The admin service uses its own database (`harbour_master_production`) rather than sharing the application database. This requires an init script on the PostgreSQL container:
 
 ```sql
 -- scripts/init-admin-db.sql
 -- Executed by PostgreSQL on first boot via /docker-entrypoint-initdb.d/
-CREATE DATABASE swarm_admin_production;
-GRANT ALL PRIVILEGES ON DATABASE swarm_admin_production TO docker_deployment;
+CREATE DATABASE harbour_master_production;
+GRANT ALL PRIVILEGES ON DATABASE harbour_master_production TO docker_deployment;
 ```
 
 Mount the init script in the `db` service:
@@ -1694,7 +1694,7 @@ The admin service is routed via a subdomain (`admin.APP_DOMAIN`). No Thruster �
 ### 10.6 Admin Dockerfile
 
 ```dockerfile
-# Dockerfile for swarm-admin
+# Dockerfile for harbour-master
 FROM ruby:4.0.3-slim AS base
 
 WORKDIR /rails
@@ -1783,22 +1783,22 @@ The hexagonal architecture enables a testing pyramid where the fastest, most num
 Domain services, entities, and value objects are plain Ruby. Tests run without loading Rails, Active Record, or any framework code:
 
 ```ruby
-# spec/domain/swarm_admin/traefik/services/generate_config_spec.rb
-require "swarm_admin/traefik/services/generate_config"
-require "swarm_admin/traefik/entities/route"
-require "swarm_admin/traefik/entities/dynamic_config"
+# spec/domain/harbour_master/traefik/services/generate_config_spec.rb
+require "harbour_master/traefik/services/generate_config"
+require "harbour_master/traefik/entities/route"
+require "harbour_master/traefik/entities/dynamic_config"
 
-RSpec.describe SwarmAdmin::Traefik::Services::GenerateConfig do
+RSpec.describe HarbourMaster::Traefik::Services::GenerateConfig do
   subject(:service) { described_class.new(provider: provider) }
 
-  let(:provider) { instance_double(SwarmAdmin::Traefik::Ports::ProxyConfigProvider) }
+  let(:provider) { instance_double(HarbourMaster::Traefik::Ports::ProxyConfigProvider) }
 
   describe "#call" do
     it "generates valid YAML from the current configuration" do
-      config = SwarmAdmin::Traefik::Entities::DynamicConfig.new(
+      config = HarbourMaster::Traefik::Entities::DynamicConfig.new(
         version: 1,
         routes: [
-          SwarmAdmin::Traefik::Entities::Route.new(
+          HarbourMaster::Traefik::Entities::Route.new(
             name: "web",
             rule: "Host(`app.example.com`)",
             entrypoints: ["websecure"],
@@ -1829,11 +1829,11 @@ end
 Adapters are tested with appropriate stubbing for their external dependencies:
 
 ```ruby
-# spec/adapters/swarm_admin/apps/docker_swarm_adapter_spec.rb
+# spec/adapters/harbour_master/apps/docker_swarm_adapter_spec.rb
 require "rails_helper"
 require "webmock/rspec"
 
-RSpec.describe SwarmAdmin::Apps::DockerSwarmAdapter do
+RSpec.describe HarbourMaster::Apps::DockerSwarmAdapter do
   subject(:adapter) { described_class.new(socket_path: "/var/run/docker.sock") }
 
   describe "#list_services" do
@@ -1858,16 +1858,16 @@ RSpec.describe SwarmAdmin::Apps::DockerSwarmAdapter do
 
       services = adapter.list_services
       expect(services).to be_an(Array)
-      expect(services.first).to be_a(SwarmAdmin::Apps::Entities::SwarmService)
+      expect(services.first).to be_a(HarbourMaster::Apps::Entities::SwarmService)
       expect(services.first.name).to eq("docker-deployment_web")
     end
   end
 end
 
-# spec/adapters/swarm_admin/postgres/barman_cli_spec.rb
+# spec/adapters/harbour_master/postgres/barman_cli_spec.rb
 require "rails_helper"
 
-RSpec.describe SwarmAdmin::Postgres::BarmanCli do
+RSpec.describe HarbourMaster::Postgres::BarmanCli do
   subject(:cli) { described_class.new }
 
   describe "#list_backups" do
@@ -1898,7 +1898,7 @@ end
 Controllers are thin routing layers. Request specs verify that HTTP requests reach the correct domain service and return the correct format:
 
 ```ruby
-# spec/requests/swarm_admin/traefik/provider_spec.rb
+# spec/requests/harbour_master/traefik/provider_spec.rb
 require "rails_helper"
 
 RSpec.describe "GET /traefik/provider", type: :request do
@@ -1947,7 +1947,7 @@ end
 Each engine can be tested in isolation using [Combustion](https://github.com/pat/combustion), which provides a minimal Rails application for engine specs:
 
 ```ruby
-# engines/swarm_admin-traefik/spec/spec_helper.rb
+# engines/harbour_master-traefik/spec/spec_helper.rb
 require "combustion"
 
 Combustion.initialize! :all do
@@ -1978,7 +1978,7 @@ RSpec.shared_examples "a ContainerOrchestrator" do
 end
 
 # Usage in adapter spec
-RSpec.describe SwarmAdmin::Apps::DockerSwarmAdapter do
+RSpec.describe HarbourMaster::Apps::DockerSwarmAdapter do
   subject { described_class.new }
   it_behaves_like "a ContainerOrchestrator"
 end
@@ -1998,19 +1998,19 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: swarm_admin
+          POSTGRES_USER: harbour_master
           POSTGRES_PASSWORD: test
-          POSTGRES_DB: swarm_admin_test
+          POSTGRES_DB: harbour_master_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U swarm_admin"
+          --health-cmd "pg_isready -U harbour_master"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
 
     env:
-      DATABASE_URL: postgres://swarm_admin:test@localhost:5432/swarm_admin_test
+      DATABASE_URL: postgres://harbour_master:test@localhost:5432/harbour_master_test
       RAILS_ENV: test
 
     steps:
@@ -2153,8 +2153,8 @@ Development is organized into six phases. Each phase delivers a working incremen
 |------|-----------------------------------------|------------------------------------------------------------|
 | 6.1  | Finalize engine gemspecs                | Version, authors, dependencies, metadata                    |
 | 6.2  | Add per-engine CI workflows             | Each engine tested in isolation via Combustion               |
-| 6.3  | Publish to RubyGems                     | `gem push swarm_admin-postgres`, traefik, apps              |
-| 6.4  | Create meta-gem `swarm_admin`           | Bundles all three engines for convenience                    |
+| 6.3  | Publish to RubyGems                     | `gem push harbour_master-postgres`, traefik, apps              |
+| 6.4  | Create meta-gem `harbour_master`           | Bundles all three engines for convenience                    |
 | 6.5  | Publish Docker image                    | Push to GHCR with semver tags                                |
 | 6.6  | Tag release                             | Git tag + GitHub release with changelog                      |
 
@@ -2164,10 +2164,10 @@ Development is organized into six phases. Each phase delivers a working incremen
 
 ## Appendix A: File Tree
 
-Complete file tree for `/home/kazw/Work/swarm-admin/`:
+Complete file tree for `/home/kazw/Work/harbour-master/`:
 
 ```
-swarm-admin/
+harbour-master/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml
@@ -2219,19 +2219,19 @@ swarm-admin/
 │   ├── schema.rb
 │   └── seeds.rb
 ├── engines/
-│   ├── swarm_admin-apps/
+│   ├── harbour_master-apps/
 │   │   ├── app/
 │   │   │   ├── adapters/
-│   │   │   │   └── swarm_admin/
+│   │   │   │   └── harbour_master/
 │   │   │   │       └── apps/
 │   │   │   │           └── docker_swarm_adapter.rb
 │   │   │   ├── controllers/
-│   │   │   │   └── swarm_admin/
+│   │   │   │   └── harbour_master/
 │   │   │   │       └── apps/
 │   │   │   │           ├── logs_controller.rb
 │   │   │   │           └── services_controller.rb
 │   │   │   ├── domain/
-│   │   │   │   └── swarm_admin/
+│   │   │   │   └── harbour_master/
 │   │   │   │       └── apps/
 │   │   │   │           ├── entities/
 │   │   │   │           │   ├── deployment_status.rb
@@ -2247,11 +2247,11 @@ swarm-admin/
 │   │   │   │           └── types/
 │   │   │   │               └── types.rb
 │   │   │   ├── models/
-│   │   │   │   └── swarm_admin/
+│   │   │   │   └── harbour_master/
 │   │   │   │       └── apps/
 │   │   │   │           └── audit_log.rb
 │   │   │   └── views/
-│   │   │       └── swarm_admin/
+│   │   │       └── harbour_master/
 │   │   │           └── apps/
 │   │   │               ├── logs/
 │   │   │               │   ├── _line.html.erb
@@ -2263,10 +2263,10 @@ swarm-admin/
 │   │   ├── config/
 │   │   │   └── routes.rb
 │   │   ├── lib/
-│   │   │   ├── swarm_admin/
+│   │   │   ├── harbour_master/
 │   │   │   │   └── apps/
 │   │   │   │       └── engine.rb
-│   │   │   └── swarm_admin-apps.rb
+│   │   │   └── harbour_master-apps.rb
 │   │   ├── spec/
 │   │   │   ├── adapters/
 │   │   │   │   └── docker_swarm_adapter_spec.rb
@@ -2279,22 +2279,22 @@ swarm-admin/
 │   │   │   ├── controllers/
 │   │   │   │   └── services_controller_spec.rb
 │   │   │   └── spec_helper.rb
-│   │   └── swarm_admin-apps.gemspec
-│   ├── swarm_admin-postgres/
+│   │   └── harbour_master-apps.gemspec
+│   ├── harbour_master-postgres/
 │   │   ├── app/
 │   │   │   ├── adapters/
-│   │   │   │   └── swarm_admin/
+│   │   │   │   └── harbour_master/
 │   │   │   │       └── postgres/
 │   │   │   │           ├── barman_adapter.rb
 │   │   │   │           └── barman_cli.rb
 │   │   │   ├── controllers/
-│   │   │   │   └── swarm_admin/
+│   │   │   │   └── harbour_master/
 │   │   │   │       └── postgres/
 │   │   │   │           ├── backups_controller.rb
 │   │   │   │           ├── health_controller.rb
 │   │   │   │           └── settings_controller.rb
 │   │   │   ├── domain/
-│   │   │   │   └── swarm_admin/
+│   │   │   │   └── harbour_master/
 │   │   │   │       └── postgres/
 │   │   │   │           ├── entities/
 │   │   │   │           │   ├── backup.rb
@@ -2310,12 +2310,12 @@ swarm-admin/
 │   │   │   │           └── types/
 │   │   │   │               └── types.rb
 │   │   │   ├── models/
-│   │   │   │   └── swarm_admin/
+│   │   │   │   └── harbour_master/
 │   │   │   │       └── postgres/
 │   │   │   │           ├── backup_record.rb
 │   │   │   │           └── setting.rb
 │   │   │   └── views/
-│   │   │       └── swarm_admin/
+│   │   │       └── harbour_master/
 │   │   │           └── postgres/
 │   │   │               ├── backups/
 │   │   │               │   ├── _backup.html.erb
@@ -2328,10 +2328,10 @@ swarm-admin/
 │   │   ├── config/
 │   │   │   └── routes.rb
 │   │   ├── lib/
-│   │   │   ├── swarm_admin/
+│   │   │   ├── harbour_master/
 │   │   │   │   └── postgres/
 │   │   │   │       └── engine.rb
-│   │   │   └── swarm_admin-postgres.rb
+│   │   │   └── harbour_master-postgres.rb
 │   │   ├── spec/
 │   │   │   ├── adapters/
 │   │   │   │   ├── barman_adapter_spec.rb
@@ -2345,21 +2345,21 @@ swarm-admin/
 │   │   │   ├── controllers/
 │   │   │   │   └── backups_controller_spec.rb
 │   │   │   └── spec_helper.rb
-│   │   └── swarm_admin-postgres.gemspec
-│   └── swarm_admin-traefik/
+│   │   └── harbour_master-postgres.gemspec
+│   └── harbour_master-traefik/
 │       ├── app/
 │       │   ├── adapters/
-│       │   │   └── swarm_admin/
+│       │   │   └── harbour_master/
 │       │   │       └── traefik/
 │       │   │           └── traefik_http_adapter.rb
 │       │   ├── controllers/
-│       │   │   └── swarm_admin/
+│       │   │   └── harbour_master/
 │       │   │       └── traefik/
 │       │   │           ├── configs_controller.rb
 │       │   │           ├── middlewares_controller.rb
 │       │   │           └── provider_controller.rb
 │       │   ├── domain/
-│       │   │   └── swarm_admin/
+│       │   │   └── harbour_master/
 │       │   │       └── traefik/
 │       │   │           ├── entities/
 │       │   │           │   ├── dynamic_config.rb
@@ -2375,12 +2375,12 @@ swarm-admin/
 │       │   │           └── types/
 │       │   │               └── types.rb
 │       │   ├── models/
-│       │   │   └── swarm_admin/
+│       │   │   └── harbour_master/
 │       │   │       └── traefik/
 │       │   │           ├── configuration.rb
 │       │   │           └── middleware_record.rb
 │       │   └── views/
-│       │       └── swarm_admin/
+│       │       └── harbour_master/
 │       │           └── traefik/
 │       │               ├── configs/
 │       │               │   ├── _config.html.erb
@@ -2396,10 +2396,10 @@ swarm-admin/
 │       ├── config/
 │       │   └── routes.rb
 │       ├── lib/
-│       │   ├── swarm_admin/
+│       │   ├── harbour_master/
 │       │   │   └── traefik/
 │       │   │       └── engine.rb
-│       │   └── swarm_admin-traefik.rb
+│       │   └── harbour_master-traefik.rb
 │       ├── spec/
 │       │   ├── adapters/
 │       │   │   └── traefik_http_adapter_spec.rb
@@ -2412,7 +2412,7 @@ swarm-admin/
 │       │   ├── controllers/
 │       │   │   └── provider_controller_spec.rb
 │       │   └── spec_helper.rb
-│       └── swarm_admin-traefik.gemspec
+│       └── harbour_master-traefik.gemspec
 ├── lib/
 │   └── tasks/
 │       └── admin.rake                      # admin:create_user
@@ -2437,7 +2437,7 @@ swarm-admin/
 
 | Decision                | Choice                                | Rationale                                                                                                |
 |-------------------------|---------------------------------------|----------------------------------------------------------------------------------------------------------|
-| **Project location**    | `/home/kazw/Work/swarm-admin`         | Sibling to docker-deployment, separate Git repo. Independent deploy cycle, no coupling to app codebase.   |
+| **Project location**    | `/home/kazw/Work/harbour-master`         | Sibling to docker-deployment, separate Git repo. Independent deploy cycle, no coupling to app codebase.   |
 | **Test framework**      | RSpec 8.0                             | dry-rb ecosystem alignment (shared_examples, custom matchers for ports). Main app uses Minitest; separate codebases, separate choices. |
 | **Capybara driver**     | Cuprite                               | Chrome DevTools Protocol — faster than Selenium, no browser driver binaries to manage.                    |
 | **Engine isolation**    | Combustion                            | Tests each engine in isolation with a minimal Rails app. Catches missing dependencies early.               |
@@ -2445,7 +2445,7 @@ swarm-admin/
 | **Docker API**          | docker-api gem + Faraday Unix socket  | docker-api for standard operations. Faraday for Swarm-specific streaming (service logs, task events).     |
 | **Traefik config**      | HTTP provider (replaces file provider)| Eliminates fsnotify reliability issues in Docker volumes. Adds validation, audit trail, and rollback.     |
 | **Authentication**      | Rails 8 built-in + OmniAuth           | Hexagonal fit — OmniAuth's strategy pattern maps to adapters. Devise too heavy, Rodauth too complex for admin service. |
-| **Database**            | Separate DB (swarm_admin_production)  | Clean separation from app data. Init script on first boot. Own migration history.                         |
+| **Database**            | Separate DB (harbour_master_production)  | Clean separation from app data. Init script on first boot. Own migration history.                         |
 | **UI framework**        | Voidable (voidable-hotwire gem)       | Framework-agnostic Lit 3 web components. Light DOM, no Shadow DOM. Turbo Stream compatible.               |
 | **Asset pipeline**      | Importmap (Rails default)             | No Node.js build step. voidable-hotwire auto-pins. Appropriate for admin tool with minimal custom JS.     |
 | **Deployment**          | Same docker-stack.yml, not separate   | Shares overlay networks and DB service. Single `docker stack deploy` manages everything.                   |

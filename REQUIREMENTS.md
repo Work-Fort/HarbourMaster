@@ -4,7 +4,7 @@
 
 A **Docker Swarm deployment infrastructure project** with a **dummy Rails application** serving as a reference implementation and deployment test harness. The dummy app validates the full deployment pipeline (Dockerfile, Docker Swarm, Traefik routing, Solid Queue workers, PostgreSQL, SSL, health checks) on a single bare-metal Ubuntu 24.04 server. Traefik handles ingress with rate limiting and SSL offloading.
 
-The primary deliverables are the infrastructure configs, deployment automation, and documentation — not the Rails app itself. The real production application will be the SwarmAdmin microservice (see `docs/ADMIN_SERVICE_PLAN.md`).
+The primary deliverables are the infrastructure configs, deployment automation, and documentation — not the Rails app itself. The real production application will be the HarbourMaster admin microservice (see `docs/ADMIN_SERVICE_PLAN.md`).
 
 ## Architecture
 
