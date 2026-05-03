@@ -46,7 +46,7 @@ This document describes the full architecture of the Docker Deployment project: 
 
 This repository contains two things:
 
-1. **A dummy Rails application** — a reference implementation and deployment test harness, not a production application. It exercises the full deployment pipeline (Dockerfile, Docker Swarm, Traefik routing, Solid Queue workers, PostgreSQL, SSL, health checks) so that infrastructure changes can be validated before deploying real applications.
+1. **A dummy Rails application** (in `example-app/`) — a reference implementation and deployment test harness, not a production application. It exercises the full deployment pipeline (Dockerfile, Docker Swarm, Traefik routing, Solid Queue workers, PostgreSQL, SSL, health checks) so that infrastructure changes can be validated before deploying real applications.
 
 2. **Infrastructure and deployment configuration** — Docker Swarm stack definitions, Traefik proxy config, deployment scripts, CI/CD workflows, and comprehensive deployment documentation. These are the primary deliverables of this project.
 
@@ -184,7 +184,7 @@ Secrets follow a two-layer approach:
 
 1. **Docker Swarm secrets** — The Rails master key is stored as an encrypted Swarm secret (`rails_master_key`) and mounted at `/run/secrets/rails_master_key` inside containers. The entrypoint script exports it as `RAILS_MASTER_KEY`.
 
-2. **Rails encrypted credentials** — Application secrets (API keys, SMTP passwords, `secret_key_base`) are stored in `config/credentials.yml.enc`, which is committed to version control. The file can only be decrypted with the master key.
+2. **Rails encrypted credentials** — Application secrets (API keys, SMTP passwords, `secret_key_base`) are stored in `example-app/config/credentials.yml.enc`, which is committed to version control. The file can only be decrypted with the master key.
 
 The `POSTGRES_PASSWORD` is managed separately via the `.env` file (not committed to version control) and interpolated into `docker-stack.yml`.
 

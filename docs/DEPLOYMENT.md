@@ -44,7 +44,7 @@ bundle install
 
 ### 1.3 Configure local PostgreSQL
 
-The development configuration in `config/database.yml` connects as the `postgres` user with no password, relying on peer authentication via a Unix socket. This matches a standard Ubuntu/Debian PostgreSQL installation where the `postgres` system user owns the socket.
+The development configuration in `example-app/config/database.yml` connects as the `postgres` user with no password, relying on peer authentication via a Unix socket. This matches a standard Ubuntu/Debian PostgreSQL installation where the `postgres` system user owns the socket.
 
 If your local PostgreSQL is not yet set up:
 
@@ -98,12 +98,12 @@ bin/rails test test/controllers/home_controller_test.rb:12
 
 ## 2. Building the Docker Image Locally
 
-The `Dockerfile` is a multi-stage production build. It compiles gems, precompiles bootsnap caches, and runs `assets:precompile` — all in a disposable build stage — then copies only the runtime artifacts into the final slim image. The app runs as non-root user `rails` (UID/GID 1000).
+The `example-app/Dockerfile` is a multi-stage production build. It compiles gems, precompiles bootsnap caches, and runs `assets:precompile` — all in a disposable build stage — then copies only the runtime artifacts into the final slim image. The app runs as non-root user `rails` (UID/GID 1000).
 
 ### 2.1 Build the image
 
 ```bash
-docker build -t docker-deployment:latest .
+docker build -t docker-deployment:latest ./example-app
 ```
 
 ### 2.2 Tag for GHCR (for pushing to the registry later)
@@ -194,12 +194,12 @@ sudo chmod 755 /srv/backups/postgres
 
 ### 3.4 Create the Rails master key secret
 
-Rails encrypted credentials are decrypted at runtime using `config/master.key`. In production the container reads the key from a Docker secret mounted at `/run/secrets/rails_master_key` — the entrypoint script exports it as `RAILS_MASTER_KEY` automatically.
+Rails encrypted credentials are decrypted at runtime using `example-app/config/master.key`. In production the container reads the key from a Docker secret mounted at `/run/secrets/rails_master_key` — the entrypoint script exports it as `RAILS_MASTER_KEY` automatically.
 
 On the server, from the project directory (after cloning or copying files):
 
 ```bash
-cat config/master.key | docker secret create rails_master_key -
+cat example-app/config/master.key | docker secret create rails_master_key -
 ```
 
 Verify the secret was created:
@@ -210,7 +210,7 @@ docker secret ls
 # xyz789     rails_master_key   5 seconds ago  5 seconds ago
 ```
 
-**Important:** Keep `config/master.key` out of version control (it is in `.gitignore`). Back it up securely — losing the master key means losing access to all encrypted credentials.
+**Important:** Keep `example-app/config/master.key` out of version control (it is in `.gitignore`). Back it up securely — losing the master key means losing access to all encrypted credentials.
 
 ### 3.5 Set environment variables
 
@@ -318,7 +318,7 @@ rsync -av --exclude='.git' ./ user@server:/home/user/docker-deployment/
 If you are not pulling from GHCR, build the image directly on the server:
 
 ```bash
-docker build -t docker-deployment:latest .
+docker build -t docker-deployment:latest ./example-app
 ```
 
 Alternatively, if GitHub Actions has already pushed to GHCR:
@@ -605,7 +605,7 @@ openssl s_client -connect app.example.com:443 -servername app.example.com < /dev
 git pull origin main
 
 # Rebuild the image
-docker build -t docker-deployment:latest .
+docker build -t docker-deployment:latest ./example-app
 ```
 
 **Option B — Pull from GHCR (after GitHub Actions builds it):**

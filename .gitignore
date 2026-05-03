@@ -5,37 +5,37 @@
 # `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`
 
 # Ignore bundler config.
-/.bundle
+/example-app/.bundle
 
 # Ignore all environment files.
 /.env*
 
 # Ignore all logfiles and tempfiles.
-/log/*
-/tmp/*
-!/log/.keep
-!/tmp/.keep
+/example-app/log/*
+/example-app/tmp/*
+!/example-app/log/.keep
+!/example-app/tmp/.keep
 
 # Ignore pidfiles, but keep the directory.
-/tmp/pids/*
-!/tmp/pids/
-!/tmp/pids/.keep
+/example-app/tmp/pids/*
+!/example-app/tmp/pids/
+!/example-app/tmp/pids/.keep
 
 # Ignore storage (uploaded files in development and any SQLite databases).
-/storage/*
-!/storage/.keep
-/tmp/storage/*
-!/tmp/storage/
-!/tmp/storage/.keep
+/example-app/storage/*
+!/example-app/storage/.keep
+/example-app/tmp/storage/*
+!/example-app/tmp/storage/
+!/example-app/tmp/storage/.keep
 
-/public/assets
+/example-app/public/assets
 
 # Ignore key files for decrypting credentials and more.
-/config/*.key
-/config/credentials/*.key
+/example-app/config/*.key
+/example-app/config/credentials/*.key
 
 # Ignore self-signed dev certs.
 /certs/*.pem
 
-/app/assets/builds/*
-!/app/assets/builds/.keep
+/example-app/app/assets/builds/*
+!/example-app/app/assets/builds/.keep
