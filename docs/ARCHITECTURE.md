@@ -35,9 +35,10 @@ This document describes the full architecture of the Docker Deployment project: 
   - [5.5 Testing Approach](#55-testing-approach)
 - [6. Security Considerations](#6-security-considerations)
 - [7. Technology Stack](#7-technology-stack)
-- [8. Gem Dependencies](#8-gem-dependencies)
-- [9. Packaging & Distribution](#9-packaging--distribution)
-- [10. Network Architecture](#10-network-architecture)
+- [8. UI Layer](#8-ui-layer)
+- [9. Gem Dependencies](#9-gem-dependencies)
+- [10. Packaging & Distribution](#10-packaging--distribution)
+- [11. Network Architecture](#11-network-architecture)
 
 ---
 
@@ -635,13 +636,54 @@ The HTTP provider approach is more secure than shared volume mounts:
 | Testing            | RSpec 8.0 + Capybara + Cuprite | —      | Admin microservice testing                       |
 | HTTP Client        | Faraday 2.14                 | —        | API calls to Docker/Traefik                      |
 | Domain Types       | dry-struct, dry-monads, dry-types | —   | Hexagonal domain objects                         |
+| UI Components      | Voidable 0.1 (voidable-hotwire gem + @voidable/ui-hotwire) | — | Lit 3 web component library |
 | Queue Monitoring   | mission_control-jobs 1.1     | —        | Solid Queue dashboard                            |
 | Ruby Version       | Ruby (via mise)              | 4.0.3    | Application runtime                             |
 | OS                 | Ubuntu                       | 24.04    | Host operating system                            |
 
 ---
 
-## 8. Gem Dependencies
+## 8. UI Layer
+
+### UI Layer: Voidable
+
+The admin microservice uses [Voidable](https://github.com/VoidableUI/Voidable) for all user interface components.
+
+**What it is:** A framework-agnostic web component library built on Lit 3 using Light DOM (no Shadow DOM). Ships 43 components with a strict theme-separation architecture.
+
+**Rails Integration:**
+- `voidable-hotwire` Ruby gem — Rails engine providing asset pipeline integration
+- `@voidable/ui-hotwire` — Hotwire/Turbo/Stimulus adapter package
+- Documentation: https://voidable.dev/frameworks/hotwire/
+
+**Styling Architecture:**
+- Three-tier CSS custom property token system (`--void-*`)
+- No Tailwind dependency — all styling via theme tokens
+- Tag+attribute CSS selectors (no BEM)
+- Dark mode default with tone system via `color-mix()`
+
+**Key Components for Admin UI:**
+| Component | Admin Use Case |
+|-----------|---------------|
+| `void-table` | Service listings, job queues, backup history |
+| `void-dialog` | Confirmation dialogs for scaling/restart actions |
+| `void-drawer` | Side panels for service details |
+| `void-tabs` | Engine navigation (Postgres, Traefik, Apps) |
+| `void-toast` | Action feedback (scale succeeded, backup completed) |
+| `void-nav-bar` | Main navigation |
+| `void-card` | Dashboard status cards |
+| `void-badge` / `void-status-dot` | Service health indicators |
+| `void-spinner` / `void-progress` | Loading and operation progress |
+| `void-alert` / `void-banner` | Warnings and system notifications |
+| `void-switch` | Toggle settings (maintenance mode, queue pause) |
+| `void-select` / `void-input` | Configuration forms |
+
+**Turbo Integration:**
+Voidable components work with Turbo Frames and Turbo Streams for real-time updates — critical for showing live service status, job queue changes, and scaling operations without full page reloads.
+
+---
+
+## 9. Gem Dependencies
 
 Document the chosen gems for the admin microservice, organized by purpose.
 
@@ -676,6 +718,12 @@ Document the chosen gems for the admin microservice, organized by purpose.
 - **pg** (~> 1.6) — PostgreSQL adapter (standard)
 - No Barman gem — rbarman abandoned (2017). Thin CLI wrapper via Open3.capture3.
 
+### UI
+
+- **voidable-hotwire** (~> 0.1) — Voidable web components for Rails/Hotwire integration
+- **@voidable/ui-hotwire** — Turbo/Stimulus adapter (npm/importmap)
+- **@voidable/theme** — Design tokens, resets, component styling
+
 ### Traefik Config
 
 - No gem needed — Ruby's built-in YAML.dump / ERB templates sufficient for generating Traefik dynamic config.
@@ -684,7 +732,7 @@ Document the chosen gems for the admin microservice, organized by purpose.
 
 ---
 
-## 9. Packaging & Distribution
+## 10. Packaging & Distribution
 
 ### Engine Gems
 
@@ -741,7 +789,7 @@ swarm_admin-traefik/
 
 ---
 
-## 10. Network Architecture
+## 11. Network Architecture
 
 ### Docker Networks
 
