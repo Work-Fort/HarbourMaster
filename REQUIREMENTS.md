@@ -2,7 +2,9 @@
 
 ## Project Overview
 
-A minimal Rails application using Hotwire, deployed to a single bare metal Ubuntu 24.04 server using Docker Swarm. Traefik handles ingress with rate limiting and SSL offloading.
+A **Docker Swarm deployment infrastructure project** with a **dummy Rails application** serving as a reference implementation and deployment test harness. The dummy app validates the full deployment pipeline (Dockerfile, Docker Swarm, Traefik routing, Solid Queue workers, PostgreSQL, SSL, health checks) on a single bare-metal Ubuntu 24.04 server. Traefik handles ingress with rate limiting and SSL offloading.
+
+The primary deliverables are the infrastructure configs, deployment automation, and documentation — not the Rails app itself. The real production application will be the SwarmAdmin microservice (see `docs/ADMIN_SERVICE_PLAN.md`).
 
 ## Architecture
 
@@ -53,16 +55,16 @@ Internet
 
 ## Requirements
 
-### Rails Application
+### Deployment Validation Features (Dummy Rails App)
 - [x] Ruby 4.0.3 managed by mise
-- [x] Rails 8.1.3 with Hotwire (Turbo + Stimulus)
-- [x] PostgreSQL as database (local dev instance, Dockerized in prod)
-- [x] Solid Queue for background jobs
-- [x] Solid Cache for caching
-- [x] Action Mailer with a simple email
-- [x] A simple background job
-- [x] Simple API endpoints (for rate limiting demo)
-- [x] Rails encrypted credentials for secret management
+- [x] Rails 8.1.3 with Hotwire (Turbo + Stimulus) — validates asset pipeline and Hotwire through Docker
+- [x] PostgreSQL as database (local dev instance, Dockerized in prod) — validates database connectivity
+- [x] Solid Queue for background jobs — validates worker process deployment
+- [x] Solid Cache for caching — validates Solid adapter setup
+- [x] Action Mailer with a simple email — validates SMTP configuration
+- [x] A simple background job (DataCleanupJob) — validates Solid Queue worker execution
+- [x] Simple API endpoints (health, echo, jobs, notifications) — validates Traefik routing and rate limiting
+- [x] Rails encrypted credentials for secret management — validates Docker Swarm secret mounting
 - [x] letter_opener for dev email, SMTP placeholder for prod
 
 ### Docker & Deployment
