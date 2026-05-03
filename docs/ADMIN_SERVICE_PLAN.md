@@ -115,6 +115,9 @@ gem "mission_control-jobs", "~> 1.1"
 
 # Authentication
 gem "bcrypt", "~> 3.1"
+gem "omniauth", "~> 2.1"
+gem "omniauth-saml", "~> 2.2"
+gem "omniauth_openid_connect", "~> 0.8"
 ```
 
 ### 1.5 Git Init
@@ -720,6 +723,23 @@ end
 
 No Barman gem exists (rbarman was abandoned in 2017). All Barman interaction goes through a thin CLI wrapper using `Open3.capture3`.
 
+### 4.4 Authentication (Host App)
+
+**Port: `AuthenticationPort`**
+
+```ruby
+# app/domain/ports/authentication_port.rb
+module Ports
+  module AuthenticationPort
+    def authenticate(request) = raise NotImplementedError  # => AdminUser | nil
+    def provider_name = raise NotImplementedError           # => String
+    def sso? = raise NotImplementedError                    # => Boolean
+  end
+end
+```
+
+The `AuthenticationPort` lives in the host app (not in an engine) because authentication is a cross-cutting concern that applies to all engines. Three adapters implement this port: `LocalAuthAdapter`, `SamlAuthAdapter`, and `OidcAuthAdapter`. See [section 8](#8-authentication) for full adapter implementations.
+
 ---
 
 ## 5. Traefik HTTP Provider Endpoint
@@ -1058,7 +1078,161 @@ end
 
 ## 8. Authentication
 
-### 8.1 AdminUser Model
+The admin service supports pluggable authentication: local password auth via Rails 8's built-in authentication generator, and enterprise SSO via OmniAuth strategies. The active strategy is selected by a single environment variable.
+
+### 8.1 Design Principles
+
+- Local auth uses Rails 8 authentication generator (`has_secure_password`, session management)
+- SSO via OmniAuth strategies (`omniauth-saml`, `omniauth_openid_connect`)
+- `AUTH_STRATEGY` env var selects the active adapter (`local`, `saml`, or `oidc`)
+- `AuthenticationPort` interface with three adapters (hexagonal pattern)
+- OmniAuth callback controller handles SSO responses, creates/finds AdminUser, establishes session
+- AdminUser model gains optional fields: `provider` (string), `uid` (string) for SSO users
+- IP allowlisting remains as an additional layer on top of auth
+- Rate limiting on local login (5/min per IP, 10/hour per email)
+- No self-registration for local auth (seeded via rake task)
+- SSO users auto-provisioned on first login (JIT provisioning)
+
+### 8.2 AuthenticationPort (Interface)
+
+```ruby
+# app/domain/ports/authentication_port.rb
+module Ports
+  module AuthenticationPort
+    def authenticate(request) = raise NotImplementedError  # => AdminUser | nil
+    def provider_name = raise NotImplementedError           # => String
+    def sso? = raise NotImplementedError                    # => Boolean
+  end
+end
+```
+
+### 8.3 Adapters
+
+**LocalAuthAdapter** — password-based authentication via `has_secure_password`:
+
+```ruby
+# app/adapters/local_auth_adapter.rb
+class LocalAuthAdapter
+  include Ports::AuthenticationPort
+
+  def authenticate(request)
+    user = AdminUser.find_by(email: request.params[:email])
+    user if user&.authenticate(request.params[:password])
+  end
+
+  def provider_name = "local"
+  def sso? = false
+end
+```
+
+**SamlAuthAdapter** — SAML 2.0 SSO via OmniAuth:
+
+```ruby
+# app/adapters/saml_auth_adapter.rb
+class SamlAuthAdapter
+  include Ports::AuthenticationPort
+
+  def authenticate(request)
+    auth_hash = request.env["omniauth.auth"]
+    return nil unless auth_hash
+
+    AdminUser.find_or_create_by!(provider: "saml", uid: auth_hash.uid) do |user|
+      user.email = auth_hash.info.email
+      user.password = SecureRandom.hex(32)  # placeholder for has_secure_password
+    end
+  end
+
+  def provider_name = "saml"
+  def sso? = true
+end
+```
+
+**OidcAuthAdapter** — OpenID Connect SSO via OmniAuth:
+
+```ruby
+# app/adapters/oidc_auth_adapter.rb
+class OidcAuthAdapter
+  include Ports::AuthenticationPort
+
+  def authenticate(request)
+    auth_hash = request.env["omniauth.auth"]
+    return nil unless auth_hash
+
+    AdminUser.find_or_create_by!(provider: "oidc", uid: auth_hash.uid) do |user|
+      user.email = auth_hash.info.email
+      user.password = SecureRandom.hex(32)
+    end
+  end
+
+  def provider_name = "oidc"
+  def sso? = true
+end
+```
+
+### 8.4 Strategy Selection
+
+```ruby
+# config/initializers/authentication.rb
+Rails.application.config.auth_adapter = case ENV.fetch("AUTH_STRATEGY", "local")
+when "saml"  then SamlAuthAdapter.new
+when "oidc"  then OidcAuthAdapter.new
+else              LocalAuthAdapter.new
+end
+```
+
+### 8.5 OmniAuth Initializer
+
+```ruby
+# config/initializers/omniauth.rb
+Rails.application.config.middleware.use OmniAuth::Builder do
+  case ENV.fetch("AUTH_STRATEGY", "local")
+  when "saml"
+    saml_config = Rails.application.credentials.saml
+    provider :saml,
+      idp_sso_target_url: saml_config[:idp_sso_target_url],
+      idp_cert_fingerprint: saml_config[:idp_cert_fingerprint],
+      sp_entity_id: saml_config[:sp_entity_id]
+  when "oidc"
+    oidc_config = Rails.application.credentials.oidc
+    provider :openid_connect,
+      name: :oidc,
+      issuer: oidc_config[:issuer],
+      client_options: {
+        identifier: oidc_config[:client_id],
+        secret: oidc_config[:client_secret],
+        redirect_uri: "https://#{ENV.fetch("APP_DOMAIN")}/auth/oidc/callback"
+      }
+  end
+end
+```
+
+### 8.6 OmniAuth Callback Controller
+
+```ruby
+# app/controllers/omniauth_callbacks_controller.rb
+class OmniauthCallbacksController < ApplicationController
+  skip_before_action :require_authentication
+
+  def callback
+    adapter = Rails.application.config.auth_adapter
+    user = adapter.authenticate(request)
+
+    if user
+      user.update(last_login_at: Time.current, last_login_ip: request.remote_ip)
+      session[:admin_user_id] = user.id
+      redirect_to root_path, notice: "Signed in via #{adapter.provider_name.upcase}"
+    else
+      redirect_to new_session_path, alert: "SSO authentication failed"
+    end
+  end
+
+  def failure
+    redirect_to new_session_path, alert: "Authentication failed: #{params[:message]}"
+  end
+end
+```
+
+### 8.7 AdminUser Model
 
 ```ruby
 # app/models/admin_user.rb
@@ -1067,7 +1241,11 @@ class AdminUser < ApplicationRecord
 
   validates :email, presence: true, uniqueness: true,
             format: { with: URI::MailTo::EMAIL_REGEXP }
-  validates :password, length: { minimum: 12 }, on: :create
+  validates :password, length: { minimum: 12 }, on: :create, unless: :sso_user?
+
+  def sso_user?
+    provider.present?
+  end
 end
 ```
 
@@ -1078,6 +1256,8 @@ class CreateAdminUsers < ActiveRecord::Migration[8.1]
     create_table :admin_users do |t|
       t.string :email, null: false
       t.string :password_digest, null: false
+      t.string :provider                          # "saml", "oidc", or nil for local
+      t.string :uid                               # SSO provider user ID
       t.integer :failed_login_attempts, null: false, default: 0
       t.datetime :locked_until
       t.datetime :last_login_at
@@ -1086,11 +1266,12 @@ class CreateAdminUsers < ActiveRecord::Migration[8.1]
     end
 
     add_index :admin_users, :email, unique: true
+    add_index :admin_users, [:provider, :uid], unique: true
   end
 end
 ```
 
-### 8.2 Session-Based Auth
+### 8.8 Session-Based Auth (Local)
 
 ```ruby
 # app/controllers/sessions_controller.rb
@@ -1099,24 +1280,32 @@ class SessionsController < ApplicationController
   before_action :enforce_rate_limit, only: [:create]
 
   def new
-    # Login form
+    # Login form — shows SSO button if AUTH_STRATEGY != "local"
   end
 
   def create
-    user = AdminUser.find_by(email: params[:email])
+    adapter = Rails.application.config.auth_adapter
 
-    if user&.authenticate(params[:password])
-      user.update(
-        failed_login_attempts: 0,
-        last_login_at: Time.current,
-        last_login_ip: request.remote_ip
-      )
-      session[:admin_user_id] = user.id
-      redirect_to root_path
+    if adapter.sso?
+      # Redirect to OmniAuth provider
+      redirect_to "/auth/#{adapter.provider_name}", allow_other_host: true
     else
-      user&.increment!(:failed_login_attempts)
-      flash.now[:alert] = "Invalid email or password"
-      render :new, status: :unprocessable_entity
+      user = adapter.authenticate(request)
+
+      if user
+        user.update(
+          failed_login_attempts: 0,
+          last_login_at: Time.current,
+          last_login_ip: request.remote_ip
+        )
+        session[:admin_user_id] = user.id
+        redirect_to root_path
+      else
+        target = AdminUser.find_by(email: params[:email])
+        target&.increment!(:failed_login_attempts)
+        flash.now[:alert] = "Invalid email or password"
+        render :new, status: :unprocessable_entity
+      end
     end
   end
 
@@ -1127,7 +1316,7 @@ class SessionsController < ApplicationController
 end
 ```
 
-### 8.3 IP Allowlisting
+### 8.9 IP Allowlisting
 
 ```ruby
 # app/controllers/application_controller.rb
@@ -1170,7 +1359,7 @@ config.admin_allowed_cidrs = ENV.fetch("ADMIN_ALLOWED_CIDRS", "")
   .reject(&:empty?)
 ```
 
-### 8.4 Rate Limiting
+### 8.10 Rate Limiting
 
 Login attempts are rate limited at two levels:
 
@@ -1205,14 +1394,14 @@ module LoginRateLimiter
 end
 ```
 
-### 8.5 Seed via Rake Task
+### 8.11 Seed via Rake Task
 
-No self-registration. Admin users are seeded via rake task only:
+No self-registration for local auth. Admin users are seeded via rake task. SSO users are auto-provisioned on first login (JIT provisioning).
 
 ```ruby
 # lib/tasks/admin.rake
 namespace :admin do
-  desc "Create an admin user"
+  desc "Create a local admin user"
   task :create_user, [:email, :password] => :environment do |_t, args|
     user = AdminUser.create!(
       email: args[:email],
@@ -2255,7 +2444,7 @@ swarm-admin/
 | **Barman integration**  | Open3.capture3 CLI wrapper            | No maintained Barman gem exists (rbarman abandoned 2017). CLI wrapper is thin, testable via stubbed Open3. |
 | **Docker API**          | docker-api gem + Faraday Unix socket  | docker-api for standard operations. Faraday for Swarm-specific streaming (service logs, task events).     |
 | **Traefik config**      | HTTP provider (replaces file provider)| Eliminates fsnotify reliability issues in Docker volumes. Adds validation, audit trail, and rollback.     |
-| **Authentication**      | has_secure_password + sessions        | Simple, framework-native. No JWT/bearer tokens — reduces attack surface for intranet tool.                |
+| **Authentication**      | Rails 8 built-in + OmniAuth           | Hexagonal fit — OmniAuth's strategy pattern maps to adapters. Devise too heavy, Rodauth too complex for admin service. |
 | **Database**            | Separate DB (swarm_admin_production)  | Clean separation from app data. Init script on first boot. Own migration history.                         |
 | **UI framework**        | Voidable (voidable-hotwire gem)       | Framework-agnostic Lit 3 web components. Light DOM, no Shadow DOM. Turbo Stream compatible.               |
 | **Asset pipeline**      | Importmap (Rails default)             | No Node.js build step. voidable-hotwire auto-pins. Appropriate for admin tool with minimal custom JS.     |

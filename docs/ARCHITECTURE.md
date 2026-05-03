@@ -599,6 +599,53 @@ The admin service uses Rails session-based authentication combined with IP allow
 - Failed login attempts are rate-limited
 - No API tokens or bearer authentication (reduces attack surface for an intranet tool)
 
+### Authentication Architecture
+
+The admin service supports pluggable authentication via the hexagonal ports & adapters pattern:
+
+**Port: AuthenticationPort**
+```ruby
+module Ports
+  module AuthenticationPort
+    def authenticate(request) = raise NotImplementedError  # => AdminUser | nil
+    def provider_name = raise NotImplementedError           # => String
+    def sso? = raise NotImplementedError                    # => Boolean
+  end
+end
+```
+
+**Adapters:**
+| Adapter | Strategy | Use Case |
+|---------|----------|----------|
+| `LocalAuthAdapter` | `has_secure_password` + bcrypt | Small teams, no identity provider |
+| `SamlAuthAdapter` | `omniauth-saml` | Enterprise SAML 2.0 (Okta, Azure AD, ADFS) |
+| `OidcAuthAdapter` | `omniauth_openid_connect` | Enterprise OIDC (Google Workspace, Auth0, Keycloak) |
+
+**Strategy selection** via environment variable:
+```
+AUTH_STRATEGY=local    # Default — hashed passwords in DB
+AUTH_STRATEGY=saml     # SAML 2.0 SSO
+AUTH_STRATEGY=oidc     # OpenID Connect SSO
+```
+
+SSO configuration stored in Rails credentials:
+```yaml
+saml:
+  idp_sso_target_url: https://login.example.com/saml
+  idp_cert_fingerprint: AB:CD:...
+  sp_entity_id: swarm-admin
+oidc:
+  issuer: https://accounts.google.com
+  client_id: xxx
+  client_secret: xxx
+```
+
+**Why Rails 8 built-in + OmniAuth over Devise/Rodauth:**
+- Devise is too heavy and coupled — it owns models, controllers, routes, and views, fighting hexagonal architecture
+- Rodauth adds unnecessary complexity (Roda DSL, separate DB user) for an admin service
+- Rails 8 built-in auth is lightweight, framework-native, and you own the code
+- OmniAuth's strategy pattern maps directly to the adapter pattern
+
 ### Traefik HTTP Provider Security
 
 The HTTP provider approach is more secure than shared volume mounts:
@@ -633,6 +680,7 @@ The HTTP provider approach is more secure than shared volume mounts:
 | Backups (planned)  | Barman                       | —        | PITR, incremental backups, backup verification   |
 | CI/CD              | GitHub Actions               | —        | Automated testing and image builds               |
 | Container Registry | GHCR                         | —        | Docker image storage and distribution            |
+| Authentication     | Rails 8 built-in + OmniAuth    | —      | Local auth + SAML/OIDC SSO                       |
 | Testing            | RSpec 8.0 + Capybara + Cuprite | —      | Admin microservice testing                       |
 | HTTP Client        | Faraday 2.14                 | —        | API calls to Docker/Traefik                      |
 | Domain Types       | dry-struct, dry-monads, dry-types | —   | Hexagonal domain objects                         |
@@ -723,6 +771,13 @@ Document the chosen gems for the admin microservice, organized by purpose.
 - **voidable-hotwire** (~> 0.1) — Voidable web components for Rails/Hotwire integration
 - **@voidable/ui-hotwire** — Turbo/Stimulus adapter (npm/importmap)
 - **@voidable/theme** — Design tokens, resets, component styling
+
+### Authentication
+
+- **bcrypt** (~> 3.1) — Password hashing for local auth (used by has_secure_password)
+- **omniauth** (~> 2.1) — Multi-strategy authentication framework
+- **omniauth-saml** (~> 2.2) — SAML 2.0 strategy for enterprise SSO (Okta, Azure AD, etc.)
+- **omniauth_openid_connect** (~> 0.8) — OIDC strategy for enterprise SSO (Google Workspace, etc.)
 
 ### Traefik Config
 
