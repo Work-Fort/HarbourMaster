@@ -135,3 +135,65 @@ Decisions surfaced while writing `openspec/specs/authentication/spec.md`.
 **Decision made:** ~~Email not updated on subsequent logins.~~ **OVERRIDDEN by project owner:** The uid is the stable identifier independent of the email. Emails change (name changes, domain migrations). The spec (REQ-18, REQ-23) now mandates that email is updated from `auth_hash.info.email` on every login to reflect IdP changes.
 **Alternative interpretation:** Only set email on first provisioning.
 **Impact if wrong:** Stale emails in the admin user list confuse operators; audit logs reference outdated addresses.
+
+---
+
+# Device Authorization Gem
+
+Decisions surfaced while writing `openspec/specs/device-authorization/spec.md`.
+
+## HTTP status codes for error responses — 400 vs 401 vs 403
+
+**Source says:** RFC 8628 Section 3.5 specifies that error responses during token polling use HTTP 400 with error codes in the JSON body. The task brief shows `{ "error": "authorization_pending" }` without specifying HTTP status.
+**Ambiguity:** Should the polling endpoint return 400 for all error states (matching RFC 8628 strictly), or use semantically richer HTTP codes (401 for `access_denied`, 429 for `slow_down`)?
+**Decision made:** REQ-21 and REQ-22 follow RFC 8628 strictly: all error responses from the token endpoint return HTTP 400. Clients implementing RFC 8628 expect this behavior; using other status codes would break standard OAuth 2.0 device flow client libraries.
+**Alternative interpretation:** Use HTTP 429 for `slow_down` (semantically correct for rate limiting) and HTTP 403 for `access_denied`.
+**Impact if wrong:** Standard OAuth 2.0 device flow clients (including the Go CLI using an RFC 8628 library) would misinterpret non-400 responses as transport errors rather than expected protocol states.
+
+## Token endpoint success response — RFC 8628 access_token format vs passthrough
+
+**Source says:** RFC 8628 Section 3.5 says a successful response follows the token response format from RFC 6749 (with `access_token`, `token_type`, etc.). The task brief says the success response is `{ "token": "...", "user": {...} }` — a custom format.
+**Ambiguity:** Should the gem enforce RFC 6749-compliant token response format, or pass through whatever the host app provides via `authorize!`?
+**Decision made:** REQ-27 specifies passthrough: the `grant` parameter to `authorize!` is returned verbatim as the JSON response body. This gem is not a full OAuth 2.0 authorization server — it implements only the device flow transport mechanism. The host app decides what to return to the CLI (which may be an API token, a session cookie, or a standard OAuth token).
+**Alternative interpretation:** Enforce `access_token` and `token_type` fields in the grant payload, returning 500 if they are missing.
+**Impact if wrong:** If passthrough is wrong, the host app loses flexibility — HarbourMaster's token format (`{ "token": "...", "user": {...} }`) would need wrapping in OAuth boilerplate that the CLI would then need to unwrap. If strict enforcement is wrong, standard OAuth libraries on the client side would not parse the response.
+
+## Whether the gem should depend on omniauth at runtime
+
+**Source says:** The gem is named `omniauth-device_authorization` following OmniAuth strategy naming conventions. The task brief says it "integrates with OmniAuth" but also says it works with "ANY auth mechanism."
+**Ambiguity:** Should `omniauth` be a runtime dependency (as OmniAuth strategies typically have), or a development/test-only dependency?
+**Decision made:** The gem has NO runtime dependency on `omniauth`. Despite the name (which signals ecosystem intent), the gem is a standalone Rack middleware. The `authorize!` callback is called by the host app after authentication — how that authentication happens is irrelevant to this gem. OmniAuth is listed as a dev dependency for integration testing only.
+**Alternative interpretation:** Require `omniauth` >= 2.1 at runtime and register as an OmniAuth strategy, even though the middleware does not use OmniAuth's strategy pattern internally.
+**Impact if wrong:** If a runtime dependency is expected, users who don't use OmniAuth get an unnecessary transitive dependency. If omitting it is wrong, OmniAuth strategy auto-discovery mechanisms would fail to find this gem.
+
+## Verification page form submission — who authenticates the user?
+
+**Source says:** The task brief says "User visits this page, enters the user_code, then authenticates via whatever OmniAuth strategy the host app has configured." This implies the verification page handles user code entry, then the host app handles authentication separately.
+**Ambiguity:** Should the gem's `POST /device/verify` endpoint authenticate the user (by proxying to OmniAuth or accepting credentials directly), or should it only validate the user code and redirect to the host app's authentication flow?
+**Decision made:** REQ-15 specifies that the gem only validates the user code and redirects to `config.authentication_url` with the `user_code` as a query parameter. The host app is fully responsible for authenticating the user and then calling `OmniAuth::DeviceAuthorization.authorize!(user_code, grant)`. The gem never touches user credentials.
+**Alternative interpretation:** The verification page includes a login form or triggers OmniAuth inline.
+**Impact if wrong:** If the gem handles auth, it would need to know about the host app's auth mechanism (OmniAuth strategies, password fields, etc.), violating the stated design goal of being auth-mechanism-agnostic.
+
+## Device code deletion after successful retrieval — immediate vs TTL
+
+**Source says:** The task brief does not explicitly state what happens to the device code record after the CLI successfully retrieves the grant. RFC 8628 does not mandate deletion.
+**Ambiguity:** Should the device code record be deleted immediately after a successful token response, or kept with a short TTL (e.g., for audit/debugging)?
+**Decision made:** REQ-24 mandates immediate deletion after a successful HTTP 200 response from the token endpoint. This prevents replay attacks (a second poll returning the same grant), minimizes sensitive data retention in storage, and matches the principle that the grant is a one-time-retrieval value.
+**Alternative interpretation:** Keep the record with status `consumed` for a configurable TTL for audit logging.
+**Impact if wrong:** If kept, a compromised device code could be used to retrieve the grant multiple times within the TTL window. If deleted too aggressively, debugging becomes harder (though the gem's responsibility ends at delivery).
+
+## User code input validation before storage lookup
+
+**Source says:** The task brief specifies the user code format (XXXX-XXXX with restricted character set) but does not mention input validation/sanitization.
+**Ambiguity:** Should the gem validate that a submitted `user_code` matches the expected format before querying storage, or should it pass any string to the storage backend?
+**Decision made:** The Security Constraints section specifies that the middleware SHALL validate user code format before performing storage lookups. This prevents potential injection attacks against storage backends (e.g., SQL injection in a database-backed storage) and short-circuits obviously invalid codes without a round-trip to storage.
+**Alternative interpretation:** Pass through any string to storage and let the storage backend handle validation/escaping.
+**Impact if wrong:** If validation is wrong (too strict), legitimate codes from custom generators would be rejected. If too loose, storage backends with insufficient escaping could be vulnerable.
+
+## Rack version compatibility — Rack 2 vs Rack 3
+
+**Source says:** The project uses Ruby 4.0.3 and Rails 8.1.3. Rails 8.x requires Rack 3.x. However, the gem is framework-agnostic and may be used in non-Rails Rack apps.
+**Ambiguity:** Should the gem require Rack 3.x only (aligning with the host project), or support both Rack 2.x and 3.x?
+**Decision made:** The gem declares `rack >= 2.2, < 4.0` to maximize compatibility. The middleware uses only stable Rack interfaces (env hash, response triplet) that are unchanged between Rack 2 and 3. This allows the gem to be used in Sinatra, Roda, or older Rails applications.
+**Alternative interpretation:** Require `rack >= 3.0` since the primary consumer (HarbourMaster) uses Rails 8.1 which requires Rack 3.
+**Impact if wrong:** If Rack 2 support is wrong (the middleware accidentally uses Rack 3-only APIs), tests would pass on the host project but fail for Rack 2 users. If Rack 3 only is wrong, potential users of the standalone gem are unnecessarily excluded.
