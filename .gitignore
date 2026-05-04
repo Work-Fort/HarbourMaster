@@ -50,3 +50,9 @@
 /node_modules
 /config/master.key
 /config/credentials/*.key
+
+# Temporary assessment files
+*.tmp.md
+
+# Gem build artifacts
+gems/**/coverage/

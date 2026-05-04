@@ -63,12 +63,13 @@ The Railtie auto-configures these using Rails' built-in CSRF machinery. Non-Rail
 |-----|---------------|-----------|
 | `rack` | >= 2.2, < 4.0 | Supports both Rack 2.x (still common) and Rack 3.x (current: 3.2.6) |
 | `concurrent-ruby` | ~> 1.3 | Latest stable (1.3.6); provides `Concurrent::Map` for thread-safe storage |
+| `json` | >= 2.0 | Default gem in Ruby 3.x; lower bound matches the spec's "Gem Dependencies" table |
 | `rspec` | ~> 3.13 | Latest stable (3.13.2); avoids 4.0 beta |
 | `rack-test` | ~> 2.2 | Latest (2.2.0); full Rack 3.x compatibility |
 | `timecop` | ~> 0.9 | Latest (0.9.11); time travel for expiry tests |
 | `simplecov` | ~> 0.22 | Latest stable for coverage reporting |
-| `rubocop` | ~> 1.75 | Recent stable for style enforcement |
-| `rubocop-rspec` | ~> 3.6 | RSpec-specific cops (latest: 3.9.0) |
+| `rubocop` | ~> 1.86 | Latest stable (1.86.1, Apr 2026); includes Ruby 4.0 target-version cops |
+| `rubocop-rspec` | ~> 3.9 | Latest stable (3.9.0, Jan 2026) |
 | `combustion` | ~> 1.5 | Latest (1.5.0); Rails engine testing in isolation |
 
 ## File Layout Rationale
@@ -113,3 +114,28 @@ The namespace mirrors OmniAuth conventions (`OmniAuth::Strategies::*` pattern) w
 - Grant payload: stored only until first retrieval, then deleted (REQ-24).
 - User code format validation before storage lookup prevents injection attacks.
 - No logging of device codes or user codes at any level.
+
+## Spec Deltas
+
+The plan implementation diverges from `openspec/specs/device-authorization/spec.md` in the following intentional, traceable ways. Each delta records what the spec says, what the plan does, why, and the expected spec-refresh follow-up. The `spec-writer` agent should refresh the spec to incorporate these deltas after implementation lands.
+
+### Delta 1: rubocop and rubocop-rspec dependency versions
+
+- **Spec says** (Development Dependencies table): `rubocop ~> 1.75`, `rubocop-rspec ~> 3.6`.
+- **Plan does**: `rubocop ~> 1.86` (1.86.1, Apr 2026 latest stable; includes Ruby 4.0 target-version cops) and `rubocop-rspec ~> 3.9` (3.9.0, Jan 2026 latest stable).
+- **Why**: Project policy mandates latest stable dependency versions on every greenfield gem (see `feedback_latest_versions` memory). The spec's pinned versions are stale relative to the implementation date and would force a downgrade against project policy. The plan's gemspec is the authoritative source until the spec is refreshed.
+- **Spec refresh**: Update the Development Dependencies table to `rubocop ~> 1.86` and `rubocop-rspec ~> 3.9` (or the then-current latest stable at refresh time).
+
+### Delta 2: `POST /device/verify` denied-state response message
+
+- **Spec says** (REQ-15): three terminal cases for `POST /device/verify` — not-found/expired renders error "Invalid or expired code", pending redirects to `authentication_url`, already-authorized renders success "This device has already been authorized".
+- **Plan does**: Adds a fourth case for records with `status: denied`. The verify form returns HTTP 200 rendering a distinct user-facing message: `"This device has been denied. Please request a new code."`. The denied case is matched before the not-found/expired fallback so it does not collapse into the "Invalid or expired code" branch.
+- **Why**: The spec-literal "Invalid or expired code" message would invite users to retype the same denied code, which is incorrect UX — denial is a terminal state, not a transient error. An explicit denial message prevents wasted user effort and matches the parallel terminal handling on the token endpoint (REQ-21 already enumerates `access_denied` as a distinct case). The plan documents this in the README "User-Facing Behaviour Notes" subsection so gem consumers are informed before integration.
+- **Spec refresh**: Extend REQ-15 to enumerate the denied case alongside the other three, with the message string above (or a configurable variant). Add a corresponding scenario under "Verification form submission" mirroring the "Already-authorized code submitted" scenario shape.
+
+### Delta 3: `last_polled_at` initialised to `created_at` at authorize time
+
+- **Spec says** (REQ-10): the authorize endpoint persists `user_code`, `client_id`, `scope`, `created_at`, `expires_at`, and status `pending`. `last_polled_at` is not listed.
+- **Plan does**: Initialises `last_polled_at = created_at` in the authorize endpoint so the rate-limit gate (REQ-22) has a defined baseline at creation time — the configured `interval` is measured from `created_at` for the very first poll.
+- **Why**: REQ-22 and REQ-23 require `last_polled_at` to enforce `slow_down`. Without an initial value, the token endpoint would need a nil-guard branch (treat nil as "infinitely far in the past") that diverges from the rest of REQ-22's elapsed-time arithmetic. Initialising at authorize time keeps the rate-limit logic uniform.
+- **Spec refresh**: Add `last_polled_at` to REQ-10's stored-record contract, specifying that it MUST be set to `created_at` at authorize time and updated on each poll per REQ-23.
