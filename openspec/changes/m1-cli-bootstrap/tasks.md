@@ -44,8 +44,9 @@ go mod init github.com/kazw/docker-deployment/cli
 go get github.com/spf13/cobra@v1.10.1
 go get github.com/knadh/koanf/v2@v2.3.0
 go get github.com/knadh/koanf/parsers/yaml@v1.1.0
-go get github.com/knadh/koanf/providers/env@v1.1.0
+go get github.com/knadh/koanf/providers/env/v2@latest
 go get github.com/knadh/koanf/providers/file@v1.2.1
+go get github.com/knadh/koanf/providers/confmap@latest
 go get github.com/docker/docker@v27.4.1
 go get github.com/compose-spec/compose-go/v2@v2.4.7
 ```
@@ -394,7 +395,7 @@ func TestLoadPrecedence(t *testing.T) {
 	}
 	t.Setenv("HM_CERT_DIR", "/b")
 
-	cfg, err := Load(cfgFile, map[string]any{"cert_dir": "/c"})
+	_, cfg, err := Load(cfgFile, map[string]any{"cert_dir": "/c"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +409,7 @@ func TestLoadPrecedence(t *testing.T) {
 }
 
 func TestLoadDefaults(t *testing.T) {
-	cfg, err := Load("/nonexistent/path/config.yaml", nil)
+	_, cfg, err := Load("/nonexistent/path/config.yaml", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +444,8 @@ import (
 	"strings"
 
 	"github.com/knadh/koanf/parsers/yaml"
-	"github.com/knadh/koanf/providers/env"
+	"github.com/knadh/koanf/providers/confmap"
+	"github.com/knadh/koanf/providers/env/v2"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 )
@@ -464,47 +466,46 @@ var defaults = map[string]any{
 
 // Load reads defaults, then the file (if present), then HM_* env vars,
 // then flag overrides. Later sources win.
-func Load(cfgPath string, flagOverrides map[string]any) (*Config, error) {
+func Load(cfgPath string, flagOverrides map[string]any) (*koanf.Koanf, *Config, error) {
 	k := koanf.New(".")
 
-	if err := k.Load(rawProvider(defaults), nil); err != nil {
-		return nil, err
+	if err := k.Load(confmap.Provider(defaults, "."), nil); err != nil {
+		return nil, nil, err
 	}
 
 	if err := k.Load(file.Provider(cfgPath), yaml.Parser()); err != nil {
 		// Missing file is not an error.
 		var pathErr *fs.PathError
 		if !errors.As(err, &pathErr) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	if err := k.Load(env.Provider("HM_", ".", func(s string) string {
-		return strings.ToLower(strings.TrimPrefix(s, "HM_"))
-	}), nil); err != nil {
-		return nil, err
+	envProvider := env.Provider(".", env.Opt{
+		Prefix: "HM_",
+		TransformFunc: func(key, value string) (string, any) {
+			return strings.ToLower(strings.TrimPrefix(key, "HM_")), value
+		},
+	})
+	if err := k.Load(envProvider, nil); err != nil {
+		return nil, nil, err
 	}
 
 	if len(flagOverrides) > 0 {
-		if err := k.Load(rawProvider(flagOverrides), nil); err != nil {
-			return nil, err
+		if err := k.Load(confmap.Provider(flagOverrides, "."), nil); err != nil {
+			return nil, nil, err
 		}
 	}
 
 	out := &Config{}
 	if err := k.Unmarshal("", out); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return out, nil
+	return k, out, nil
 }
-
-// rawProvider lets us push arbitrary maps into koanf without writing temp files.
-type mapProvider struct{ m map[string]any }
-
-func (p *mapProvider) ReadBytes() ([]byte, error)        { return nil, errors.New("not used") }
-func (p *mapProvider) Read() (map[string]any, error)     { return p.m, nil }
-func rawProvider(m map[string]any) koanf.Provider        { return &mapProvider{m: m} }
 ```
+
+Note: `Load` now returns three values. Update Task 7 callers accordingly (`loadCfg` returns `(*config.Config, error)` — discard the `*koanf.Koanf` unless needed). Also update Task 3's tests to match the new signature: `_, cfg, err := Load(...)`.
 
 **Step 8: Run tests to verify they pass**
 
@@ -884,7 +885,6 @@ func New(ctx context.Context, socket string) (*Client, error) {
 package dockerc
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/docker/docker/errdefs"
@@ -909,16 +909,13 @@ func (e *PermissionError) Error() string {
 }
 
 // IsAlreadyExists reports whether err signals a duplicate-name condition from any
-// Docker SDK call (Swarm init, network create, secret create).
+// Docker SDK call (Swarm init, network create, secret create). errdefs.IsConflict
+// walks the wrap chain, so this single check covers wrapped and direct cases.
 func IsAlreadyExists(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errdefs.IsConflict(err) {
-		return true
-	}
-	// Some endpoints return a generic 409 wrapped as plain error.
-	return errors.Is(err, errdefs.ErrConflict)
+	return errdefs.IsConflict(err)
 }
 ```
 
@@ -1007,49 +1004,33 @@ func (c *Client) EnsureSecret(ctx context.Context, name string, data []byte) (bo
 	return false, err
 }
 
-// ReadSecret returns the value of an existing secret. The Swarm API does NOT
-// return secret values via Inspect (by design). For deploy.go we read the
-// value from a side-channel: at init time we cache it on disk under
-// /var/lib/hm/secrets/<name> with mode 0600. ReadSecret reads that cache.
-func (c *Client) ReadSecret(ctx context.Context, name string) ([]byte, error) {
-	// Cache path policy is owned by the init flow; deploy reads from the same path.
-	return readCachedSecret(name)
+// Exists reports whether a Swarm secret with the given name is present.
+// The Swarm API deliberately does NOT return secret values via Inspect
+// (by design — see https://docs.docker.com/engine/swarm/secrets/). So
+// `hm deploy` cannot read the postgres_password value back from Swarm.
+// Instead, the operator must pass POSTGRES_PASSWORD to `hm deploy` via
+// --postgres-password or HM_POSTGRES_PASSWORD env var. See REQ-11 (rev).
+func (c *Client) SecretExists(ctx context.Context, name string) (bool, error) {
+	_, _, err := c.SecretInspectWithRaw(ctx, name)
+	if err == nil {
+		return true, nil
+	}
+	if errdefs.IsNotFound(err) {
+		return false, nil
+	}
+	return false, err
 }
 ```
 
-**Note for the developer:** the Swarm API deliberately does not return secret values after creation. Two paths are acceptable here:
+**Resolution of MUST FIX-1 (assessor finding):** The earlier draft cached the plaintext `postgres_password` on disk at `/var/lib/hm/secrets/`. That violated REQ-19's spirit (no plaintext secrets outside the Swarm Raft store). The cache file has been removed entirely. `hm deploy` now requires the operator to provide `POSTGRES_PASSWORD` via `--postgres-password <value>` or `HM_POSTGRES_PASSWORD` env. When `hm init` and `hm deploy` run in the same shell session, the recommended pattern is:
 
-(a) cache the generated value on the host at `/var/lib/hm/secrets/<name>` with mode `0600` during `init`, and read it back during `deploy`; OR
-(b) require operators to pass `POSTGRES_PASSWORD` explicitly to `hm deploy` via flag/env when they did not run `hm init` themselves.
-
-This plan adopts (a) by default — the cache file lives in a root-owned dir matching the Swarm Raft store's threat model (anyone with access to the Docker socket already has access to all secrets). The cache is written by Task 6's init command and read by Task 7's deploy command. `readCachedSecret` is implemented in `cli/internal/infra/dockerc/secret_cache.go`:
-
-```go
-package dockerc
-
-import (
-	"fmt"
-	"os"
-	"path/filepath"
-)
-
-const secretCacheDir = "/var/lib/hm/secrets"
-
-func writeCachedSecret(name string, data []byte) error {
-	if err := os.MkdirAll(secretCacheDir, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(secretCacheDir, name), data, 0o600)
-}
-
-func readCachedSecret(name string) ([]byte, error) {
-	b, err := os.ReadFile(filepath.Join(secretCacheDir, name))
-	if err != nil {
-		return nil, fmt.Errorf("reading cached secret %q: %w", name, err)
-	}
-	return b, nil
-}
+```sh
+export HM_POSTGRES_PASSWORD=$(openssl rand -hex 32)
+hm init --postgres-password "$HM_POSTGRES_PASSWORD"
+hm deploy --stack-file /srv/example-app/docker-stack.yml --image ghcr.io/.../app:latest
 ```
+
+Add a flag `--postgres-password` to `hm init` so the operator can supply a known value (instead of `hm init` generating one); when the flag is omitted, `hm init` generates a random value AND prints a one-line instruction telling the operator to capture it via `HM_POSTGRES_PASSWORD` for `hm deploy`. This requires a follow-up REQ in the spec delta — flag this in the assessment incorporation note.
 
 **Step 6: Write `cli/internal/infra/dockerc/stack.go`**
 
@@ -1202,6 +1183,246 @@ Expected: PASS (errs_test only; SDK-dependent tests are integration-tagged and r
 **Step 9: Commit**
 
 `feat(cli): add Docker SDK adapters for swarm, networks, secrets, and stack`
+
+---
+
+## Task 5b: Compose-to-Swarm translator and service convergence
+
+**Satisfies:** REQ-10 (full SDK deploy, not stub), REQ-11 (env interpolation actually applied), REQ-12 (snapshot tasks for health), REQ-13 (per-service status data)
+
+**Depends on:** Task 5
+
+**Why this exists:** Task 5's `stack.go` defines `ensureService` and `snapshotServices` as `return nil` placeholders. Those placeholders make the deploy path a no-op. This task fills them in. Without it, REQ-10/11/12/13 are not satisfied.
+
+**Files:**
+- Modify: `cli/internal/infra/dockerc/stack.go`
+- Create: `cli/internal/infra/dockerc/translate.go`
+- Create: `cli/internal/infra/dockerc/translate_test.go`
+- Create: `cli/internal/infra/dockerc/testdata/example-stack.yml`
+
+**Step 1: Translator scope**
+
+The translator must handle every `compose.types.ServiceConfig` field used by the example-app stack. At minimum:
+- `image`, `command`, `entrypoint`
+- `deploy.replicas`, `deploy.placement`, `deploy.update_config`, `deploy.restart_policy`, `deploy.labels`, `deploy.resources`
+- `healthcheck` → `swarm.HealthConfig`
+- `networks` → `swarm.NetworkAttachmentConfig` slice (resolved to network IDs via `c.NetworkInspect`)
+- `secrets` → `swarm.SecretReference` slice (resolved to secret IDs via `c.SecretInspectWithRaw`)
+- `environment` → `[]string` "K=V"
+- `ports` → `swarm.PortConfig`
+- `labels` (top-level)
+- Stack-namespace label `com.docker.stack.namespace=<stackName>` on every service AND every network/secret created — this is what `WaitForHealth` filters on.
+
+**Step 2: Write translator skeleton**
+
+Reference implementation: `github.com/docker/cli/cli/command/stack/swarm/convert/`. Vendor or re-implement; the vendored approach pulls in too much CLI baggage, so re-implement the subset above.
+
+```go
+// cli/internal/infra/dockerc/translate.go
+package dockerc
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/docker/docker/api/types/swarm"
+)
+
+const stackLabel = "com.docker.stack.namespace"
+
+// translateService converts a compose ServiceConfig into a swarm ServiceSpec.
+// Network and secret references are resolved against the daemon to obtain IDs.
+func (c *Client) translateService(ctx context.Context, stackName, name string, svc types.ServiceConfig) (swarm.ServiceSpec, error) {
+	spec := swarm.ServiceSpec{
+		Annotations: swarm.Annotations{
+			Name:   stackName + "_" + name,
+			Labels: mergeLabels(svc.Labels, map[string]string{stackLabel: stackName}),
+		},
+		TaskTemplate: swarm.TaskSpec{
+			ContainerSpec: &swarm.ContainerSpec{
+				Image:   svc.Image,
+				Command: svc.Command,
+				Env:     envSlice(svc.Environment),
+				Labels:  map[string]string{stackLabel: stackName},
+			},
+		},
+	}
+
+	if svc.HealthCheck != nil {
+		spec.TaskTemplate.ContainerSpec.Healthcheck = translateHealthcheck(svc.HealthCheck)
+	}
+
+	if svc.Deploy != nil {
+		if svc.Deploy.Replicas != nil {
+			r := uint64(*svc.Deploy.Replicas)
+			spec.Mode = swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &r}}
+		}
+	}
+
+	netAttach, err := c.resolveNetworks(ctx, stackName, svc.Networks)
+	if err != nil {
+		return spec, fmt.Errorf("resolving networks for %s: %w", name, err)
+	}
+	spec.TaskTemplate.Networks = netAttach
+
+	secRefs, err := c.resolveSecrets(ctx, svc.Secrets)
+	if err != nil {
+		return spec, fmt.Errorf("resolving secrets for %s: %w", name, err)
+	}
+	spec.TaskTemplate.ContainerSpec.Secrets = secRefs
+
+	return spec, nil
+}
+
+// Helpers (translateHealthcheck, resolveNetworks, resolveSecrets, envSlice,
+// mergeLabels) live in this file; each is a small pure function with its own
+// table-driven test in translate_test.go.
+```
+
+**Step 3: Replace `ensureService` stub in `stack.go`**
+
+```go
+func (c *Client) ensureService(ctx context.Context, stackName, name string, svc types.ServiceConfig) error {
+	spec, err := c.translateService(ctx, stackName, name, svc)
+	if err != nil {
+		return err
+	}
+
+	// Look up by name to decide create vs update.
+	listOpts := types.ServiceListOptions{Filters: filters.NewArgs(filters.Arg("name", spec.Annotations.Name))}
+	existing, err := c.ServiceList(ctx, listOpts)
+	if err != nil {
+		return fmt.Errorf("listing services: %w", err)
+	}
+
+	if len(existing) == 0 {
+		_, err := c.ServiceCreate(ctx, spec, types.ServiceCreateOptions{QueryRegistry: true})
+		return err
+	}
+	cur := existing[0]
+	_, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, spec, types.ServiceUpdateOptions{QueryRegistry: true})
+	return err
+}
+```
+
+(Add `"github.com/docker/docker/api/types"` and `"github.com/docker/docker/api/types/filters"` to imports.)
+
+**Step 4: Replace `snapshotServices` stub in `stack.go`**
+
+```go
+func (c *Client) snapshotServices(ctx context.Context, stackName string) ([]domain.ServiceStatus, error) {
+	svcs, err := c.ServiceList(ctx, types.ServiceListOptions{
+		Filters: filters.NewArgs(filters.Arg("label", stackLabel+"="+stackName)),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]domain.ServiceStatus, 0, len(svcs))
+	for _, s := range svcs {
+		desired := uint64(0)
+		if s.Spec.Mode.Replicated != nil && s.Spec.Mode.Replicated.Replicas != nil {
+			desired = *s.Spec.Mode.Replicated.Replicas
+		}
+
+		tasks, err := c.TaskList(ctx, types.TaskListOptions{
+			Filters: filters.NewArgs(filters.Arg("service", s.ID)),
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		var running uint64
+		state := "pending"
+		health := "-"
+		var lastErr string
+		hasHC := s.Spec.TaskTemplate.ContainerSpec != nil && s.Spec.TaskTemplate.ContainerSpec.Healthcheck != nil
+		if hasHC {
+			health = "unhealthy"
+		}
+		for _, t := range tasks {
+			if t.Status.State == swarm.TaskStateRunning {
+				running++
+				state = "running"
+				if hasHC && t.Status.ContainerStatus != nil && t.Status.ContainerStatus.ExitCode == 0 {
+					// Compose-go sets HealthStatus on container; the SDK's task.Status does
+					// not directly expose it. The conventional path is to ContainerInspect
+					// the task's container and read State.Health.Status. For brevity here,
+					// the developer adds a helper c.taskHealth(ctx, t) → string.
+					if h, _ := c.taskHealth(ctx, t); h == "healthy" {
+						health = "healthy"
+					}
+				}
+			}
+			if t.Status.Err != "" {
+				lastErr = t.Status.Err
+				state = "failed"
+			}
+		}
+
+		out = append(out, domain.ServiceStatus{
+			Name:            strings.TrimPrefix(s.Spec.Name, stackName+"_"),
+			RunningReplicas: running,
+			DesiredReplicas: desired,
+			TaskState:       state,
+			Health:          health,
+			LastTaskError:   lastErr,
+		})
+	}
+	return out, nil
+}
+
+// taskHealth inspects the task's container to read the docker-level health status.
+func (c *Client) taskHealth(ctx context.Context, t swarm.Task) (string, error) {
+	if t.Status.ContainerStatus == nil {
+		return "", nil
+	}
+	insp, err := c.ContainerInspect(ctx, t.Status.ContainerStatus.ContainerID)
+	if err != nil {
+		return "", err
+	}
+	if insp.State == nil || insp.State.Health == nil {
+		return "", nil
+	}
+	return insp.State.Health.Status, nil
+}
+```
+
+**Step 5: Translator unit tests**
+
+Create `cli/internal/infra/dockerc/testdata/example-stack.yml` containing a stack with two services: one with healthcheck and replicas=2, one without. Write `translate_test.go`:
+
+```go
+package dockerc
+
+import (
+	"testing"
+	// loader from compose-go to parse the fixture
+)
+
+func TestTranslateServiceMapsHealthcheckReplicasAndLabels(t *testing.T) {
+	// Load fixture, invoke translateService, assert spec.Mode.Replicated.Replicas==2,
+	// assert spec.Annotations.Labels[stackLabel]=="example", assert
+	// spec.TaskTemplate.ContainerSpec.Healthcheck.Test matches fixture.
+}
+
+func TestTranslateServiceInterpolatesEnv(t *testing.T) {
+	// Load fixture with ${APP_DOMAIN} in a label; pass env={"APP_DOMAIN":"x.local"}
+	// via cli.NewProjectOptions WithEnv, assert resulting ServiceSpec contains "x.local".
+}
+```
+
+These are unit tests, not integration tests — they exercise the translator with stub network/secret resolvers (use a small `networkResolver` interface so the translator does not need a real Docker daemon).
+
+**Step 6: Run translator tests**
+
+Run: `go test ./internal/infra/dockerc/... -run Translate`
+Expected: PASS.
+
+**Step 7: Commit**
+
+`feat(cli): translate compose ServiceConfig to swarm ServiceSpec for stack deploy`
 
 ---
 
@@ -1430,6 +1651,7 @@ func newInitCmd() *cobra.Command {
 		advertiseAddr string
 		certDir       string
 		certDomain    string
+		pgPassFlag    string
 		skipCerts     bool
 		force         bool
 	)
@@ -1447,19 +1669,20 @@ func newInitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runInit(cmd.Context(), cfg, skipCerts, force)
+			return runInit(cmd.Context(), cfg, pgPassFlag, skipCerts, force)
 		},
 	}
 
 	cmd.Flags().StringVar(&advertiseAddr, "advertise-addr", "", "Swarm advertise address (default 127.0.0.1)")
 	cmd.Flags().StringVar(&certDir, "cert-dir", "", "Directory for generated certs (default /srv/certs)")
 	cmd.Flags().StringVar(&certDomain, "cert-domain", "", "Common Name for the cert (default localhost)")
+	cmd.Flags().StringVar(&pgPassFlag, "postgres-password", "", "Use this value for the postgres_password Swarm secret instead of generating one (also reads HM_POSTGRES_PASSWORD)")
 	cmd.Flags().BoolVar(&skipCerts, "skip-certs", false, "Skip self-signed certificate generation")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite existing certificates")
 	return cmd
 }
 
-func runInit(ctx context.Context, cfg *config.Config, skipCerts, force bool) error {
+func runInit(ctx context.Context, cfg *config.Config, pgPassFlag string, skipCerts, force bool) error {
 	dc, err := dockerc.New(ctx, cfg.DockerSocket)
 	if err != nil {
 		return mapDockerErr(err)
@@ -1487,21 +1710,27 @@ func runInit(ctx context.Context, cfg *config.Config, skipCerts, force bool) err
 		Name: "network/traefik_public", Status: status(created),
 	})
 
-	// 3 + 4. Secrets
+	// 3 + 4. Secrets. Generated values are zeroed immediately after the
+	// Swarm SecretCreate call returns. They are NOT cached on disk
+	// (REQ-19). For postgres_password, the operator may supply a known
+	// value via --postgres-password; that value is also zeroed after
+	// SecretCreate. The operator captures the value into
+	// HM_POSTGRES_PASSWORD for use by `hm deploy` separately.
 	sg := secretgen.New()
 	for _, name := range []string{"rails_master_key", "postgres_password"} {
-		val, err := sg.HexBytes(32)
-		if err != nil {
-			return fmt.Errorf("generate %s: %w", name, err)
+		var val []byte
+		if name == "postgres_password" && pgPassFlag != "" {
+			val = []byte(pgPassFlag)
+		} else {
+			generated, err := sg.HexBytes(32)
+			if err != nil {
+				return fmt.Errorf("generate %s: %w", name, err)
+			}
+			val = generated
 		}
 		created, err := dc.EnsureSecret(ctx, name, val)
 		if err != nil {
 			return fmt.Errorf("create secret %s: %w", name, err)
-		}
-		if created {
-			if err := dockerc.WriteCachedSecret(name, val); err != nil {
-				return fmt.Errorf("cache secret %s: %w", name, err)
-			}
 		}
 		// zero the in-memory copy
 		for i := range val {
@@ -1510,6 +1739,9 @@ func runInit(ctx context.Context, cfg *config.Config, skipCerts, force bool) err
 		report.Lines = append(report.Lines, domain.ResourceLine{
 			Name: "secret/" + name, Status: status(created),
 		})
+		if name == "postgres_password" && created && pgPassFlag == "" {
+			fmt.Fprintln(os.Stderr, "NOTE: postgres_password generated. Pass the same value to `hm deploy` via --postgres-password or HM_POSTGRES_PASSWORD; the value is not retrievable from Swarm later.")
+		}
 	}
 
 	// 5. Certs
@@ -1590,7 +1822,8 @@ func loadCfg(flagOverrides map[string]any) (*config.Config, error) {
 		}
 		cleaned[k] = v
 	}
-	return config.Load(config.ResolveConfigPath(), cleaned)
+	_, cfg, err := config.Load(config.ResolveConfigPath(), cleaned)
+	return cfg, err
 }
 
 // errExit lets command handlers signal a specific exit code.
@@ -1629,12 +1862,69 @@ Add `"errors"` to the imports.
 Run: `go test -run TestInitCmd ./cmd/hm/...`
 Expected: PASS.
 
-**Step 7: Build the binary**
+**Step 7: Add a no-leak test (REQ-19)**
+
+Refactor `runInit` so its dependencies (SwarmManager, NetworkManager, SecretManager, CertGenerator, SecretGenerator) are passed in instead of constructed inline. Then add `cli/cmd/hm/init_leak_test.go`:
+
+```go
+package main
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/kazw/docker-deployment/cli/internal/config"
+)
+
+// stubSecretGen returns a fixed sentinel value so tests can assert it never
+// appears in stdout/stderr.
+type stubSecretGen struct{ sentinel []byte }
+
+func (s *stubSecretGen) HexBytes(n int) ([]byte, error) {
+	out := make([]byte, n*2)
+	for i := range out {
+		out[i] = s.sentinel[i%len(s.sentinel)]
+	}
+	return out, nil
+}
+
+// stubSwarm/stubNetwork/stubSecret/stubCert all return success no-ops.
+
+func TestRunInitDoesNotLeakSecretValues(t *testing.T) {
+	sentinel := []byte("ZZSECRETZZ")
+	deps := initDeps{
+		Swarm:        &stubSwarm{},
+		Network:      &stubNetwork{},
+		Secret:       &stubSecret{},
+		SecretGen:    &stubSecretGen{sentinel: sentinel},
+		Cert:         &stubCert{},
+	}
+
+	var stdout, stderr bytes.Buffer
+	cfg := &config.Config{AdvertiseAddr: "127.0.0.1", CertDir: t.TempDir(), DefaultDomain: "localhost"}
+	if err := runInitWithDeps(context.Background(), &stdout, &stderr, cfg, "", false, false, deps); err != nil {
+		t.Fatalf("runInit: %v", err)
+	}
+
+	if strings.Contains(stdout.String(), string(sentinel)) {
+		t.Errorf("stdout leaked sentinel:\n%s", stdout.String())
+	}
+	if strings.Contains(stderr.String(), string(sentinel)) {
+		t.Errorf("stderr leaked sentinel:\n%s", stderr.String())
+	}
+}
+```
+
+(Stub adapter implementations live in `init_leak_test.go` next to the test. They satisfy the domain interfaces.)
+
+**Step 8: Build the binary**
 
 Run: `mise run build`
-Expected: `bin/hm init --help` prints usage with all five flags listed.
+Expected: `bin/hm init --help` prints usage with all six flags listed (advertise-addr, cert-dir, cert-domain, postgres-password, skip-certs, force).
 
-**Step 8: Commit**
+**Step 9: Commit**
 
 `feat(cli): add hm init command for Swarm bootstrap`
 
@@ -1661,7 +1951,7 @@ import "testing"
 
 func TestDeployCmdFlags(t *testing.T) {
 	cmd := newDeployCmd()
-	for _, name := range []string{"stack-file", "stack-name", "domain", "image", "timeout", "no-wait"} {
+	for _, name := range []string{"stack-file", "stack-name", "domain", "image", "postgres-password", "timeout", "no-wait"} {
 		if cmd.Flag(name) == nil {
 			t.Errorf("missing flag --%s", name)
 		}
@@ -1701,6 +1991,7 @@ func newDeployCmd() *cobra.Command {
 		stackName string
 		domainArg string
 		image     string
+		pgPass    string
 		timeout   time.Duration
 		noWait    bool
 	)
@@ -1723,7 +2014,16 @@ func newDeployCmd() *cobra.Command {
 				base := filepath.Base(stackFile)
 				stackName = strings.TrimSuffix(base, filepath.Ext(base))
 			}
-			return runDeploy(cmd.Context(), cfg.DockerSocket, stackName, stackFile, cfg.DefaultDomain, image, timeout, noWait)
+			// REQ-11: POSTGRES_PASSWORD must be supplied (not read from
+			// Swarm; Swarm secrets are write-only by design). Accept
+			// --postgres-password or HM_POSTGRES_PASSWORD env.
+			if pgPass == "" {
+				pgPass = os.Getenv("HM_POSTGRES_PASSWORD")
+			}
+			if pgPass == "" {
+				return errExit{code: 1, msg: "POSTGRES_PASSWORD required: pass --postgres-password or set HM_POSTGRES_PASSWORD (the value used during `hm init`; Swarm secrets cannot be read back)"}
+			}
+			return runDeploy(cmd.Context(), cfg.DockerSocket, stackName, stackFile, cfg.DefaultDomain, image, pgPass, timeout, noWait)
 		},
 	}
 
@@ -1731,12 +2031,13 @@ func newDeployCmd() *cobra.Command {
 	cmd.Flags().StringVar(&stackName, "stack-name", "", "Stack name (default: basename of stack-file)")
 	cmd.Flags().StringVar(&domainArg, "domain", "", "Value bound to APP_DOMAIN (default localhost)")
 	cmd.Flags().StringVar(&image, "image", "", "Docker image for the app (required)")
+	cmd.Flags().StringVar(&pgPass, "postgres-password", "", "Value bound to POSTGRES_PASSWORD (also reads HM_POSTGRES_PASSWORD env)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 120*time.Second, "Maximum time to wait for services to become healthy")
 	cmd.Flags().BoolVar(&noWait, "no-wait", false, "Skip health convergence wait")
 	return cmd
 }
 
-func runDeploy(ctx context.Context, socket, stackName, stackFile, appDomain, image string, timeout time.Duration, noWait bool) error {
+func runDeploy(ctx context.Context, socket, stackName, stackFile, appDomain, image, pgPass string, timeout time.Duration, noWait bool) error {
 	if _, err := os.Stat(stackFile); err != nil {
 		if os.IsNotExist(err) {
 			return errExit{code: 1, msg: fmt.Sprintf("stack file not found: %s", stackFile)}
@@ -1757,16 +2058,22 @@ func runDeploy(ctx context.Context, socket, stackName, stackFile, appDomain, ima
 		return errExit{code: 2, msg: "this node is not a Swarm manager. Run 'hm init' first."}
 	}
 
-	pgPass, err := dc.ReadSecret(ctx, "postgres_password")
+	// Verify the postgres_password secret exists in Swarm; the value is
+	// supplied by the operator via --postgres-password (REQ-11).
+	exists, err := dc.SecretExists(ctx, "postgres_password")
 	if err != nil {
-		return errExit{code: 1, msg: "cannot read postgres_password secret. Run 'hm init' first."}
+		return fmt.Errorf("checking postgres_password secret: %w", err)
 	}
-	defer zero(pgPass)
+	if !exists {
+		return errExit{code: 1, msg: "postgres_password secret not found in Swarm. Run 'hm init' first."}
+	}
+	pgPassBytes := []byte(pgPass)
+	defer zero(pgPassBytes)
 
 	env := map[string]string{
 		"APP_DOMAIN":        appDomain,
 		"APP_IMAGE":         image,
-		"POSTGRES_PASSWORD": string(pgPass),
+		"POSTGRES_PASSWORD": string(pgPassBytes),
 	}
 
 	fmt.Printf("Deploying stack '%s' from %s\n", stackName, stackFile)
@@ -2108,4 +2415,5 @@ After every task is complete:
 - [ ] `bin/hm init --help`, `bin/hm deploy --help`, `bin/hm status --help`, `bin/hm version` all print usage and exit
 - [ ] `bin/hm status` exits with code `64` and writes the literal stub message to stderr (REQ-14)
 - [ ] No `git grep -i 'master_key\|postgres_password'` hit in any log line in any test artifact (REQ-19)
+- [ ] `TestRunInitDoesNotLeakSecretValues` passes — runtime stdout/stderr never contains the sentinel secret value (REQ-19)
 - [ ] Every requirement REQ-1 through REQ-21 maps to at least one task above
