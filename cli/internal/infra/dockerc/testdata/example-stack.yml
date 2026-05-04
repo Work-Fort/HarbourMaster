@@ -1,0 +1,40 @@
+services:
+  web:
+    image: example/web:latest
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-localhost}
+      RAILS_ENV: production
+    labels:
+      traefik.host: "${APP_DOMAIN:-localhost}"
+    deploy:
+      replicas: 2
+      labels:
+        com.example.tier: frontend
+      restart_policy:
+        condition: on-failure
+        max_attempts: 3
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/up"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    networks:
+      - traefik_public
+    secrets:
+      - rails_master_key
+    ports:
+      - target: 3000
+        published: "80"
+        mode: ingress
+  worker:
+    image: example/worker:latest
+    deploy:
+      replicas: 1
+
+networks:
+  traefik_public:
+    external: true
+
+secrets:
+  rails_master_key:
+    external: true
