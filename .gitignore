@@ -39,3 +39,14 @@
 
 /example-app/app/assets/builds/*
 !/example-app/app/assets/builds/.keep
+
+# HarbourMaster Rails app ignores
+/log/*
+!/log/.keep
+/tmp/*
+!/tmp/.keep
+/storage/*
+!/storage/.keep
+/node_modules
+/config/master.key
+/config/credentials/*.key
