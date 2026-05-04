@@ -20,6 +20,12 @@ This guarantee is enforced by a simple rule: every pull request that modifies ex
 
 ---
 
+### CLI as First-Class Citizen
+
+The Go CLI (`hm`) grows alongside HarbourMaster. Every milestone that adds web UI functionality also ships corresponding CLI commands. The CLI communicates with HarbourMaster's API, providing a terminal-friendly alternative for every operation. This ensures operators always have both a web UI and a CLI option.
+
+---
+
 ## Milestone Dependency Chain
 
 ```
@@ -33,7 +39,6 @@ M0: Foundation (Current)
                                └─▶ M7: Traefik Engine (Write Operations)
                                     └─▶ M8: Postgres Engine (Health + Monitoring)
                                          └─▶ M9: Postgres Engine (Backup/Restore)
-                                              └─▶ M10: Go CLI (Operations)
 ```
 
 Auth is a cross-cutting concern and belongs early in the dependency chain. All authentication strategies (local, SAML, OIDC) are delivered in M2 so that every subsequent milestone inherits a complete, tested authentication layer. The Dashboard in M3 is purely a system health UI — it assumes authentication is already done.
@@ -122,10 +127,12 @@ The first functional UI increment of the HarbourMaster web application. Authenti
   - `DashboardController#show` — system status checks (Docker socket connectivity, PostgreSQL health via `pg_isready`, service count from Docker API)
   - Application layout with Voidable `void-nav-bar`, `void-card` for status cards, `void-status-dot` for health indicators
   - Docker initializer (`config/initializers/docker.rb`) — Docker API connectivity check on boot
+  - CLI: `hm status` — system health summary from terminal (Docker socket, PostgreSQL, service counts)
 - **Tests:**
   - Integration: Docker socket connectivity check, PostgreSQL health check
   - Controller request: GET /dashboard returns 200 with status cards, unauthenticated requests redirect to login
   - System (Capybara + Cuprite): Dashboard renders with status cards after login
+  - CLI: `hm status` integration tests
 - **Docs:** Update ARCHITECTURE.md dashboard section. Add dashboard usage documentation.
 - **Example-app:** Unchanged — all scripts remain functional. The example-app deploys and operates identically with or without the admin service.
 - **Depends on:** Milestone 2.
@@ -149,12 +156,14 @@ The Apps engine gains read-only visibility into all Docker Swarm services. Opera
   - `HarbourMaster::Apps::LogsController` — show (Turbo Stream log tailing)
   - Views: service list with `void-table`, `void-status-dot` for health, `void-badge` for replica counts, `void-drawer` for log panel
   - Engine routes at `/apps`
+  - CLI: `hm services` — list all services; `hm logs <service>` — tail service logs
 - **Tests:**
   - Domain unit: SwarmService entity construction, ListServices with injected double
   - Adapter integration: DockerSwarmAdapter with WebMock stubs for Docker API responses
   - Shared examples: `ContainerOrchestrator` compliance spec (responds to all port methods)
   - Controller request: GET /apps/services returns 200 with service data
   - System: Service list page renders, log viewer opens in drawer
+  - CLI: `hm services` and `hm logs <service>` integration tests
 - **Docs:** Add Apps engine usage documentation. Update ARCHITECTURE.md section 4.4 to reflect implemented read-only state.
 - **Example-app:** Unchanged — all scripts remain functional. No modifications to example-app files. Operators can still use `docker service ls` and `docker service logs` directly.
 - **Depends on:** Milestone 3.
@@ -176,12 +185,14 @@ The Apps engine gains write capabilities. Operators can scale services, trigger 
   - `ServicesController` additions — `scale`, `deploy`, `rollback` actions
   - Views: scale form with `void-input` for replica count, deploy form with `void-input` for image tag, rollback button with `void-dialog` confirmation, audit log table with `void-table`
   - Turbo Stream updates for deployment progress
+  - CLI: `hm scale <service> <count>`, `hm deploy <service> <image>`, `hm rollback <service>`
 - **Tests:**
   - Domain unit: ScaleService validates input and delegates, TriggerDeploy validates image tag
   - Adapter integration: DockerSwarmAdapter scale/deploy/rollback with WebMock
   - Controller request: POST /apps/services/:id/scale, POST /apps/services/:id/deploy, POST /apps/services/:id/rollback
   - System: Scale service flow end-to-end, deploy with progress tracking
   - Audit: Every write operation creates an AuditLog record
+  - CLI: `hm scale`, `hm deploy`, and `hm rollback` integration tests
 - **Docs:** Update Apps engine documentation with write operations. Add operational runbook for scaling and deployment via HarbourMaster.
 - **Example-app:** Unchanged — manual deployment via `docker stack deploy` and scaling via `docker service scale` still work. Operators can choose either method. No scripts are affected.
 - **Depends on:** Milestone 4.
@@ -208,12 +219,14 @@ The Traefik engine implements the HTTP provider endpoint and read-only configura
   - Views: config display with `void-table` for routers, `void-card` for middleware details, `void-tabs` for routers/middlewares/TLS sections
   - Traefik static config update — add `providers.http.endpoint` pointing to `http://admin:3000/traefik/provider`
   - Seed initial configuration from existing `dynamic.yml` content
+  - CLI: `hm traefik config` — show current config; `hm traefik routers` — list routers
 - **Tests:**
   - Domain unit: GenerateConfig produces valid YAML, Route/MiddlewareChain entity construction
   - Adapter integration: TraefikHttpAdapter reads/writes DB, generates correct YAML
   - Controller request: GET /traefik/provider returns 200 with YAML content type, rejects external IPs with 403
   - Shared examples: ProxyConfigProvider compliance spec
   - Integration: Traefik successfully polls the HTTP provider and applies configuration
+  - CLI: `hm traefik config` and `hm traefik routers` integration tests
 - **Docs:** Add Traefik engine documentation. Update ARCHITECTURE.md section 4.3 to reflect HTTP provider implementation. Document migration path from file provider to HTTP provider.
 - **Example-app:** `traefik/dynamic.yml` becomes optional — the HTTP provider takes over dynamic configuration delivery. The file remains in the repository as fallback documentation and for users who deploy without HarbourMaster. No scripts are affected.
 - **Depends on:** Milestone 5.
@@ -233,11 +246,13 @@ The Traefik engine gains write capabilities. Operators can modify rate limits, a
   - `MiddlewareRecord` Active Record model — persists middleware definitions
   - Views: middleware list with `void-table`, edit form with `void-input`/`void-select`, TLS certificate upload form, diff view showing side-by-side comparison, rollback button with `void-dialog` confirmation
   - Config diff logic — compares two DynamicConfig versions and highlights changes
+  - CLI: `hm traefik set-rate-limit <router> <avg> <burst>`, `hm traefik rotate-cert`
 - **Tests:**
   - Domain unit: UpdateRateLimit validates parameters, RotateCertificate validates cert paths
   - Adapter integration: TraefikHttpAdapter applies updated config, version increments correctly
   - Controller request: POST /traefik/middlewares, PUT /traefik/configs/:version/rollback
   - System: Edit rate limit flow, rollback to previous config
+  - CLI: `hm traefik set-rate-limit` and `hm traefik rotate-cert` integration tests
 - **Docs:** Update Traefik engine documentation with write operations. Add operational runbook for certificate rotation via HarbourMaster.
 - **Example-app:** `scripts/generate-csr.sh` and `scripts/generate-self-signed-cert.sh` become optional — HarbourMaster's TLS certificate management can handle certificate lifecycle. The scripts remain functional for users who deploy without HarbourMaster or prefer CLI-based certificate management.
 - **Depends on:** Milestone 6.
@@ -259,11 +274,13 @@ The Postgres engine provides real-time database health visibility. Operators can
   - Views: server status with `void-card` and `void-status-dot`, connection gauge, disk usage indicator, `void-alert` for threshold warnings
   - Dashboard integration — Postgres health card on root dashboard shows live status
   - Turbo Frame for auto-refreshing health data
+  - CLI: `hm db status`, `hm db connections`
 - **Tests:**
   - Domain unit: CheckServerHealth returns ServerStatus entity, handles connection failure gracefully
   - Adapter integration: PgHealthCheck queries against test PostgreSQL instance
   - Controller request: GET /postgres/health returns 200 with health data
   - Shared examples: BackupManager compliance spec (check_health method)
+  - CLI: `hm db status` and `hm db connections` integration tests
 - **Docs:** Add Postgres engine health monitoring documentation. Update ARCHITECTURE.md section 4.2 to reflect implemented health monitoring.
 - **Example-app:** Unchanged — no scripts affected. Database health was previously only available via SSH + `psql`.
 - **Depends on:** Milestone 7.
@@ -291,45 +308,23 @@ The Postgres engine gains full Barman integration for backup management. Operato
   - Views: backup list with `void-table` and `void-badge` for status, create backup button, restore wizard with `void-dialog` multi-step confirmation, retention policy form with `void-input`, `void-progress` for backup/restore progress via Turbo Stream
   - Barman configuration generation from database settings to `/etc/barman.d/main.conf`
   - Dockerfile update — install `barman` and `barman-cli` packages
+  - CLI: `hm db backup`, `hm db restore <backup-id>`, `hm db backups` — list backups
 - **Tests:**
   - Domain unit: ListBackups parses backup output, RestoreBackup validates safety checks, CreateBackup handles full/incremental
   - Adapter integration: BarmanCli with stubbed Open3 (success/failure/timeout scenarios), BarmanAdapter end-to-end with stubbed CLI
   - Shared examples: BackupManager full compliance spec
   - Controller request: GET /postgres/backups, POST /postgres/backups, POST /postgres/restores
   - System: Backup list page renders, create backup flow, restore confirmation dialog
+  - CLI: `hm db backup`, `hm db restore`, and `hm db backups` integration tests
 - **Docs:** Update Postgres engine documentation with backup/restore operations. Add backup strategy comparison (pg_dumpall vs Barman). Add operational runbook for restore procedures.
 - **Example-app:** `scripts/backup-postgres.sh` and `scripts/restore-postgres.sh` become optional — HarbourMaster's Barman integration provides superior backup management (incremental backups, PITR, backup verification). The scripts remain functional for users who deploy without HarbourMaster or need emergency manual backup/restore.
 - **Depends on:** Milestone 8.
 
 ---
 
-## Milestone 10: Go CLI (Operations)
-
-The CLI gains operational commands that communicate with HarbourMaster's API. Operators who prefer the terminal over a web browser can manage their deployment from the command line.
-
-- **Delivers:** `harbourmaster scale <service> <replicas>` — scale a service. `harbourmaster deploy <service> <image>` — trigger rolling deployment. `harbourmaster backup [--type full|incremental]` — create a database backup. `harbourmaster backups` — list backup history. `harbourmaster logs <service> [--follow]` — stream service logs. `harbourmaster config show` — display current Traefik configuration. `harbourmaster config rollback <version>` — rollback Traefik config. All commands authenticate against HarbourMaster's API.
-- **Builds:**
-  - HarbourMaster API endpoints — JSON API for all operations (scale, deploy, backup, config) alongside the existing HTML UI. Controllers respond to both `text/html` and `application/json` via `respond_to`.
-  - API authentication — token-based auth for CLI (API key stored in HarbourMaster, sent via `Authorization` header)
-  - `ApiToken` model — API keys associated with AdminUser, with scopes and expiry
-  - CLI HTTP client — Faraday-equivalent Go HTTP client that communicates with HarbourMaster API
-  - CLI configuration — `~/.harbourmaster.yml` stores API endpoint URL and token
-  - `harbourmaster login` — interactive login that stores API token
-  - All operational commands: scale, deploy, rollback, backup, backups, restore, logs, config show, config rollback, status
-  - Formatted terminal output — tables for service lists, colored status indicators, streaming log output
-- **Tests:**
-  - Unit: Command argument parsing, output formatting, config file handling
-  - Integration: CLI commands against running HarbourMaster API (test server)
-  - API: Request specs for all JSON API endpoints
-- **Docs:** Complete CLI reference documentation. Add CLI quickstart guide. Update operational runbook with CLI examples alongside web UI instructions.
-- **Example-app:** Unchanged — the CLI is a HarbourMaster client tool with no impact on the example-app.
-- **Depends on:** Milestone 9.
-
----
-
 ## Future Milestones
 
-These milestones are planned but not yet scheduled. They will be refined based on operational experience with Milestones 0-10.
+These milestones are planned but not yet scheduled. They will be refined based on operational experience with Milestones 0-9.
 
 ### Gem Extraction and Publishing
 
