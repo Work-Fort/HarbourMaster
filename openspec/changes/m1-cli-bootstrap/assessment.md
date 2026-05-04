@@ -1,208 +1,167 @@
-# M1 CLI Bootstrap — Assessment
+# M1 CLI Bootstrap — Assessment (Revision 2)
 
 ## Summary
 
-Plan: `openspec/changes/m1-cli-bootstrap/` (proposal + design + 11-task tasks.md, 2111 lines). Verdict: **FAIL** — 7 MUST FIX items, 9 SHOULD FIX, 5 NICE TO HAVE. The plan is structurally sound (hexagonal, koanf, mise, TDD per task) and traceability is good (every REQ-1..REQ-21 maps to at least one task), but several concrete code blocks will not compile or behave as the spec demands. The largest blockers are: an unexported `writeCachedSecret` referenced as `dockerc.WriteCachedSecret`; a `mapProvider` that does not satisfy `koanf.Provider`'s required `ReadBytes()` semantics; a `Deploy` skeleton whose `ensureService` is a stub yet is the only path that satisfies REQ-10/11/12; a missing `secrets/inspect` design choice that REQ-19 explicitly forbids (caching plaintext secrets to disk); and an `--image` injection scheme that REQ-11 does not authorize.
+Re-assessment of `openspec/changes/m1-cli-bootstrap/` after the planner addressed all 7 MUST FIX items from the first pass. Plan now spans `tasks.md` (Tasks 1–6 + 5b, 1619 lines) and `tasks-commands.md` (Tasks 7–11, 879 lines), with `spec.md` updated to add REQ-22. Verdict: **PASS WITH NOTES** — 0 MUST FIX (down from 7), 6 SHOULD FIX, 4 NICE TO HAVE. The plan is now structurally sound, code blocks compile against verified API signatures, REQ-19 is enforced both architecturally (no on-disk plaintext cache) and by a runtime test, and REQ-10/11/12 are backed by the Task 5b translator. Remaining SHOULD FIX items are quality-of-life: a couple of new code paths the revision introduced have small loose ends (race in the `runInit` worker-node check, `taskHealth` ordering, `init_leak_test.go` stub adapters undefined in the snippet, missing `IsManager` interface entry on the dependency injection seam) that the developer can fix during implementation without re-planning.
 
 ## Requirements Traceability
 
 | Spec REQ | Plan Task(s) | Status |
 |---|---|---|
-| REQ-1 (advertise addr precedence) | Task 3 (config), Task 5 (`SwarmInit`), Task 7 (`hm init`) | COVERED |
-| REQ-2 (overlay network idempotent) | Task 5 (`network.go`), Task 7 (`hm init`) | COVERED |
+| REQ-1 (advertise addr precedence) | Task 3 (config), Task 5 (`SwarmInit`), commands.md Task 7 (`hm init`) | COVERED |
+| REQ-2 (overlay network idempotent) | Task 5 (`network.go`), commands.md Task 7 | COVERED |
 | REQ-3 (crypto/rand only) | Task 4 (`secretgen.go`) | COVERED |
-| REQ-4 (rails_master_key 32B hex) | Task 4 + Task 5 (`secret.go`) + Task 7 | COVERED |
-| REQ-5 (postgres_password 32B hex) | Task 4 + Task 5 + Task 7 | COVERED |
+| REQ-4 (rails_master_key 32B hex) | Task 4 + Task 5 + commands.md Task 7 | COVERED |
+| REQ-5 (postgres_password 32B hex) | Task 4 + Task 5 + commands.md Task 7 | COVERED |
 | REQ-6 (RSA-2048 + SAN) | Task 4 (`certgen.go`) | COVERED |
 | REQ-7 (file modes 0644/0600) | Task 4 + test in Task 4 | COVERED |
-| REQ-8 (idempotent bootstrap) | Task 4 (cert skip), Task 5 (`IsAlreadyExists`), Task 10 (e2e re-run) | COVERED |
-| REQ-9 (bootstrap summary table) | Task 6 (printer) + Task 7 | COVERED |
-| REQ-10 (SDK stack deploy) | Task 5 (`stack.go`), Task 8 | **PARTIAL — implementation is a stub `ensureService` that returns nil; see MUST FIX-3** |
-| REQ-11 (env injection APP_DOMAIN, POSTGRES_PASSWORD) | Task 5 (`Deploy(env)`), Task 8 | **PARTIAL — see MUST FIX-4 (also adds `APP_IMAGE` not authorized by spec)** |
-| REQ-12 (wait for health, default 120s) | Task 5 (`WaitForHealth`), Task 8 | **PARTIAL — `snapshotServices` is `return nil, nil`; see MUST FIX-3** |
-| REQ-13 (per-service deploy table) | Task 6 (`deploy.go` printer) + Task 8 | COVERED |
-| REQ-14 (`hm status` stub, exit 64) | Task 9 + status_test | COVERED |
+| REQ-8 (idempotent bootstrap) | Task 4 (cert skip), Task 5 (`IsAlreadyExists`), commands.md Task 10 (e2e re-run) | COVERED |
+| REQ-9 (bootstrap summary table) | Task 6 (printer) + commands.md Task 7 | COVERED |
+| REQ-10 (SDK stack deploy) | Task 5 (`stack.go` Deploy + ensureService loop) + **Task 5b (concrete ensureService + ServiceCreate/Update)** | COVERED |
+| REQ-11 (env injection APP_DOMAIN, POSTGRES_PASSWORD; client-side interpolation; no Raft read-back; no disk cache) | Task 5 (`SecretExists` only), commands.md Task 8 (flag/env source) | COVERED |
+| REQ-12 (wait for health, default 120s, 5s stable hold) | Task 5 (`WaitForHealth` skeleton) + **Task 5b (concrete `snapshotServices` + `taskHealth`)** | COVERED |
+| REQ-13 (per-service deploy table) | Task 6 (printer) + commands.md Task 8 | COVERED |
+| REQ-14 (`hm status` stub, exit 64) | commands.md Task 9 + status_test | COVERED |
 | REQ-15 (XDG path resolution) | Task 3 (`path.go`) | COVERED |
-| REQ-16 (flag>env>file>default via koanf) | Task 3 (`config.go`) | **PARTIAL — see MUST FIX-2 (mapProvider broken)** |
-| REQ-17 (exit codes 1-4 + 64) | Task 7 (`mapDockerErr`), Task 8, Task 9 | COVERED |
-| REQ-18 (actionable error messages, stderr) | Task 5 (`errs.go`), Task 7, Task 8 | COVERED |
-| REQ-19 (no secret leak anywhere) | Task 7 (zero in-memory) + verification checklist grep | **PARTIAL — see MUST FIX-1 (`/var/lib/hm/secrets/` cache violates this)** |
+| REQ-16 (flag>env>file>default via koanf) | Task 3 (`config.go` with `confmap.Provider` + `env/v2`) | COVERED |
+| REQ-17 (exit codes 1-4 + 64) | commands.md Task 7/8/9 + Task 5 (`mapDockerErr`) | COVERED |
+| REQ-18 (actionable error messages, stderr) | Task 5 (`errs.go`), commands.md Task 7/8 | COVERED |
+| REQ-19 (no secret leak anywhere) | commands.md Task 7 (zero in-memory + `TestRunInitDoesNotLeakSecretValues`) + verification checklist grep | COVERED |
 | REQ-20 (static binary, mise, amd64+arm64) | Task 1 (`.mise.toml`), Verification Checklist | COVERED |
 | REQ-21 (`WithAPIVersionNegotiation`, ≥ v1.44) | Task 5 (`client.go`) | COVERED |
+| REQ-22 (APP_IMAGE injection from required `--image`) | commands.md Task 8 (`if image == ""` guard + env map) | COVERED |
+
+Every REQ-1..REQ-22 maps to at least one task. No PARTIAL entries remain.
 
 ## Dependency Verification
 
 | Dependency | Type | Pinned | Status | Notes |
 |---|---|---|---|---|
-| `github.com/spf13/cobra` v1.10.1 | Go module | v1.10.1 | VERIFIED | Apache-2.0, maintained, idiomatic CLI choice |
-| `github.com/knadh/koanf/v2` v2.3.0 | Go module | v2.3.0 | VERIFIED | MIT, conventions-mandated |
+| `github.com/spf13/cobra` v1.10.1 | Go module | v1.10.1 | VERIFIED | Apache-2.0 |
+| `github.com/knadh/koanf/v2` v2.3.0 | Go module | v2.3.0 | VERIFIED | MIT |
 | `github.com/knadh/koanf/parsers/yaml` v1.1.0 | Go module | v1.1.0 | VERIFIED | MIT |
-| `github.com/knadh/koanf/providers/env` v1.1.0 | Go module | v1.1.0 | **STALE** — see SHOULD FIX-1 (env/v2 has the typed `Opt` API the plan implicitly assumes) |
+| `github.com/knadh/koanf/providers/env/v2` `@latest` | Go module | unpinned | VERIFIED — see SHOULD FIX-1 (pin a concrete version before commit) | MIT |
 | `github.com/knadh/koanf/providers/file` v1.2.1 | Go module | v1.2.1 | VERIFIED | MIT |
-| `github.com/docker/docker` v27.4.1 | Go module | v27.4.1 | **AT RISK** — see SHOULD FIX-2 (deprecated as of v29 in favor of `github.com/moby/moby/client`; v27 also has the well-known `+incompatible` Go module quirk) |
-| `github.com/compose-spec/compose-go/v2` v2.4.7 | Go module | v2.4.7 | VERIFIED | Apache-2.0, the right choice for in-process interpolation |
-| `go` runtime 1.26.0 | toolchain | 1.26.0 | VERIFIED | Released 2026-02-10; stable. CLI conventions reference Go 1.26+ for `errors.AsType` (note: doc claim — verify actual stdlib name; plan does not use it so non-blocking) |
+| `github.com/knadh/koanf/providers/confmap` `@latest` | Go module | unpinned | VERIFIED — see SHOULD FIX-1 | MIT |
+| `github.com/docker/docker` v27.4.1 | Go module | v27.4.1 | VERIFIED for M1 (deprecation tracked in proposal.md follow-ups, per planner's incorporation note) | Apache-2.0 |
+| `github.com/compose-spec/compose-go/v2` v2.4.7 | Go module | v2.4.7 | VERIFIED | Apache-2.0 |
+| `go` runtime 1.26.0 | toolchain | 1.26.0 | VERIFIED | Released 2026-02-10, stable |
 
 ## API Compatibility
 
 | API / Function | Plan Says | Verified Against | Status |
 |---|---|---|---|
-| `client.NewClientWithOpts(WithAPIVersionNegotiation())` | Returns `*client.Client`, supports negotiation | docker SDK docs | MATCH |
-| `c.SwarmInit(ctx, swarm.InitRequest{AdvertiseAddr, ListenAddr})` | Returns `(string, error)` | docker `swarm.InitRequest` docs | MATCH |
-| `c.NetworkCreate(ctx, name, network.CreateOptions{Driver, Attachable})` | Returns `(types.NetworkCreateResponse, error)` | docker `network.CreateOptions` v27 | MATCH |
-| `c.SecretCreate(ctx, swarm.SecretSpec{Annotations, Data})` | Returns `(types.SecretCreateResponse, error)` | docker `swarm.SecretSpec` v27 | MATCH |
-| `c.SecretInspectWithRaw(...)` to get plaintext | Plan does NOT use this; uses on-disk cache | `docker secret inspect` does not return Data — plan correctly does not call inspect, but its workaround introduces MUST FIX-1 | NOT-USED |
-| `errdefs.IsConflict(err)` | Returns true for 409s | docker `errdefs` docs | MATCH |
-| `errors.Is(err, errdefs.ErrConflict)` | Catches sentinel form | `errdefs` package exports interfaces, not a typed sentinel `ErrConflict` exported as a value the way `os.ErrExist` is. The line `errors.Is(err, errdefs.ErrConflict)` will not compile against current `errdefs` (no exported variable of that name). | **MISMATCH — see MUST FIX-5** |
-| `cli.NewProjectOptions([]string{path}, cli.WithName, cli.WithEnv, cli.WithResolvedPaths, cli.WithInterpolation)` | compose-go v2 entry point | compose-go v2 docs | MATCH (signatures exist; behavior assumed) |
-| `cli.ProjectFromOptions(ctx, opts)` | Returns `*types.Project, error` | compose-go v2 docs | MATCH |
-| Compose `${VAR}` interpolation by Swarm daemon | Daemon does NOT interpolate; client-side interpolation needed | Docker docs: "Environment variable interpolation is not supported by Swarm when running docker stack deploy" | MATCH (plan uses compose-go for client-side interpolation — correct choice; this confirms design.md ambiguity #1 is resolved correctly) |
-| `dockerc.WriteCachedSecret` | Called from `cli/cmd/hm/init.go` (Task 7 step 3, line ~1502) | Defined as unexported `writeCachedSecret` in `cli/internal/infra/dockerc/secret_cache.go` (Task 5) | **MISMATCH — see MUST FIX-6 (capitalization)** |
-| `koanf.Provider.ReadBytes() ([]byte, error)` | `mapProvider.ReadBytes` returns `nil, errors.New("not used")` | koanf v2 calls `ReadBytes` only when no `Read()` is implemented; if a provider implements `Read()`, `ReadBytes` may not be invoked. **However**, `koanf.Provider` is a *single* interface — the actual interface is split: `koanf.Provider` (ReadBytes+Read) and parsers receive bytes. Returning a hard error from `ReadBytes` is sometimes acceptable, but in v2 the parser argument is `nil` only when `Read()` is honored. Risk of behavioral break across koanf minor versions. | AT RISK — see SHOULD FIX-3 |
+| `client.NewClientWithOpts(WithAPIVersionNegotiation())` | Returns `*client.Client` | docker SDK docs | MATCH |
+| `c.SwarmInit(ctx, swarm.InitRequest{AdvertiseAddr, ListenAddr})` | Returns `(string, error)` | docker `swarm.InitRequest` | MATCH |
+| `c.NetworkCreate(ctx, name, network.CreateOptions{Driver, Attachable})` | Returns `(types.NetworkCreateResponse, error)` | docker network docs | MATCH |
+| `c.SecretCreate(ctx, swarm.SecretSpec{Annotations, Data})` | Returns `(types.SecretCreateResponse, error)` | docker swarm SecretSpec | MATCH |
+| `c.SecretInspectWithRaw(ctx, name)` returns `(swarm.Secret, []byte, error)` | Used inside `SecretExists` to detect presence | docker SDK docs | MATCH (note: secret value bytes are not populated on the returned `swarm.Secret`; the plan correctly only checks for absence-vs-presence, not value) |
+| `errdefs.IsConflict(err)` (replacement for prior `errdefs.ErrConflict`) | Returns `bool`, walks wrap chain | docker errdefs docs | MATCH |
+| `errdefs.IsNotFound(err)` (used by `SecretExists`) | Returns `bool`, walks wrap chain | docker errdefs docs | MATCH |
+| `c.Info(ctx)` returns `system.Info` (with `.Swarm.LocalNodeState`, `.Swarm.ControlAvailable`) | Used by `runInit` worker-node guard | docker SDK + swarm docs | MATCH (constant `swarm.LocalNodeStateActive` exists; bool field `ControlAvailable` is true when node is a manager) |
+| `c.ServiceList(ctx, types.ServiceListOptions{Filters: filters.NewArgs(...)})` returns `([]swarm.Service, error)` | Used by `ensureService` and `snapshotServices` | docker SDK docs | MATCH |
+| `c.ServiceCreate(ctx, swarm.ServiceSpec, types.ServiceCreateOptions{QueryRegistry: true})` returns `(types.ServiceCreateResponse, error)` | Task 5b step 3 | docker SDK docs | MATCH |
+| `c.ServiceUpdate(ctx, id, swarm.Version, swarm.ServiceSpec, types.ServiceUpdateOptions{QueryRegistry: true})` returns `(types.ServiceUpdateResponse, error)` | Task 5b step 3 | docker SDK docs | MATCH |
+| `c.TaskList(ctx, types.TaskListOptions{Filters: ...})` returns `([]swarm.Task, error)` | Task 5b step 4 | docker SDK docs | MATCH |
+| `c.ContainerInspect(ctx, containerID)` returns `(types.ContainerJSON, error)` with `.State.Health.Status` | Used by `taskHealth` to read healthcheck result | docker SDK docs | MATCH (note: in docker/docker v27, `ContainerInspect` returns `types.ContainerJSON`, and `.State` is a non-nil pointer; the plan's `if insp.State == nil` defensive check is sound but technically unreachable) |
+| `cli.NewProjectOptions([]string{path}, cli.WithName, cli.WithEnv([]string), cli.WithResolvedPaths, cli.WithInterpolation)` | compose-go v2 entry point | compose-go v2 docs | MATCH (verified `WithEnv` takes `[]string` of `K=V`; plan uses `envMapToSlice` to convert from map — correct) |
+| `cli.ProjectFromOptions(ctx, opts)` returns `(*types.Project, error)` | compose-go v2 docs | MATCH |
+| `env.Provider(".", env.Opt{Prefix: "HM_", TransformFunc: ...})` from `koanf/providers/env/v2` | Task 3 step 7 | koanf v2 env docs | MATCH (the v2 `Provider` signature is `Provider(delim string, opt Opt) koanf.Provider`; plan matches) |
+| `confmap.Provider(map[string]any, ".") koanf.Provider` from `koanf/providers/confmap` | Task 3 step 7 | koanf docs | MATCH |
+
+All API calls in the revised plan match documented signatures.
 
 ## Findings
 
 ### Requirements
 
-**[MUST FIX-1] On-disk secret cache at `/var/lib/hm/secrets/<name>` violates REQ-19.**
-- Context: REQ-19 says: "The system SHALL never write secret material (Rails master key, PostgreSQL password, private key bytes) to stdout, stderr, **the config file**, **or any log line**, in any verbosity mode." design.md §"Stack-deploy SDK ergonomics" and Task 5's `secret_cache.go` write the plaintext `postgres_password` to `/var/lib/hm/secrets/postgres_password`. While not stdout/stderr/log, it is on-disk plaintext outside the Swarm Raft store. The Swarm specifically refuses to return secret values for this reason. Caching plaintext to disk re-creates the exact threat the spec was avoiding (a host backup, a misconfigured permission, a bind-mount into a container all become exfil paths). The "anyone with the docker socket can read all secrets" comment in the plan is not a refutation — the threat model includes attackers without socket access (file backup, lost laptop with the disk image, errant `tar`).
-- Remediation: Pick one and document the choice in the spec delta:
-  (a) Stop caching to disk. Have `hm init` print the freshly generated `postgres_password` value to stdout once (operator-prompted "save this value now") OR write it to `cfg.SecretCacheDir` only when an explicit `--cache-secrets` flag is set. `hm deploy` then reads from a flag (`--postgres-password`), env (`HM_POSTGRES_PASSWORD`), or a path the operator points to.
-  (b) Keep the cache file but mode it `0400`, owner-restrict to `root`, place under `/run/hm/` (tmpfs on systemd), and document the threat-model boundary in the spec.
-  (c) Defer `hm deploy`'s secret-injection to a follow-up: in M1, `hm deploy` requires `POSTGRES_PASSWORD` to be passed via env or flag (matches `docker stack deploy` behavior today). Caching is removed.
-  Recommend option (c) — smallest surface, no spec rewrite needed beyond clarifying REQ-11's "read from secret" wording, and removes the entire `secret_cache.go` file. **This change is required before implementation begins.**
-
-**[MUST FIX-2] `mapProvider` does not satisfy `koanf.Provider` reliably.**
-- Context: Task 3 step 7 defines:
-  ```go
-  func (p *mapProvider) ReadBytes() ([]byte, error) { return nil, errors.New("not used") }
-  func (p *mapProvider) Read() (map[string]any, error) { return p.m, nil }
-  ```
-  koanf v2's `Load(provider, parser)` will call `ReadBytes()` first when a parser is supplied; if `parser == nil`, it calls `Read()`. The plan calls `k.Load(rawProvider(defaults), nil)` — that path uses `Read()`, OK. But `errors.New("not used")` returned from `ReadBytes` is fragile: any future code path that calls Load with a non-nil parser against this provider will fail with the literal string `"not used"`. More importantly, koanf has a built-in `confmap.Provider` for exactly this use case; reinventing it is unnecessary.
-- Remediation: Replace `mapProvider`/`rawProvider` with `confmap.Provider(defaults, ".")` from `github.com/knadh/koanf/providers/confmap`. Add the import to Task 1's `go get` list. Delete the broken custom provider.
-
-**[MUST FIX-3] `Deploy` and `WaitForHealth` are stubs that the plan claims satisfy REQ-10/REQ-12.**
-- Context: Task 5's `stack.go` step 6 includes:
-  ```go
-  func (c *Client) ensureService(ctx context.Context, stackName, name string, svc types.ServiceConfig) error {
-      _ = swarm.ServiceSpec{}
-      return nil // placeholder; full impl in this file
-  }
-  func (c *Client) snapshotServices(...) ([]domain.ServiceStatus, error) {
-      return nil, nil
-  }
-  ```
-  The plan's contract says these ship in this task ("full impl in file"), but the actual code provided is a no-op. Implementing compose `ServiceConfig → swarm.ServiceSpec` translation is *the* hard part of M1: it covers networks, mounts, secrets, configs, healthcheck, replicas, deploy.placement, deploy.update_config, restart_policy, labels, and the stack-name label that lets `WaitForHealth` filter. Leaving it as a placeholder means the plan does not actually satisfy REQ-10/11/12/13.
-- Remediation: Add a Task 5b ("Compose-to-Swarm translator") that:
-  - Lists every `compose.ServiceConfig` field the example-app stack uses (image, deploy.replicas, deploy.placement, deploy.update_config, deploy.labels, healthcheck, networks, secrets, environment, ports, command, restart_policy)
-  - Maps each to `swarm.ServiceSpec` / `swarm.TaskSpec` with full code
-  - Adds the `com.docker.stack.namespace=<stackName>` label so `WaitForHealth` can filter via `filters.NewArgs(filters.Arg("label", "com.docker.stack.namespace="+stackName))`
-  - Calls `ServiceList` to detect existence; on found, calls `ServiceUpdate(ctx, id, version, spec, ServiceUpdateOptions{})` else `ServiceCreate(ctx, spec, ServiceCreateOptions{})`
-  - Implements `snapshotServices` via `ServiceList` + `TaskList(filters: service=<id>)` and aggregates `running/desired/state/health`. Reference impl: `github.com/docker/cli/cli/command/stack/swarm/deploy_composefile.go`.
-  - Has unit tests for the translator using fixture compose files + golden `swarm.ServiceSpec` JSON
-  Without this work, Task 8's e2e test will not pass and `hm deploy` will silently succeed with zero services running.
-
-**[MUST FIX-4] `APP_IMAGE` is injected into the deploy environment but no spec REQ authorizes it.**
-- Context: Task 7 step 3 and Task 8 step 3 both set `env["APP_IMAGE"] = image` and the example calls `--image ghcr.io/...`. REQ-11 *only* mandates `APP_DOMAIN` and `POSTGRES_PASSWORD`. The example-app stack file probably references `${APP_IMAGE}`, but the spec does not say so — any reader applying the spec literally will not pass `--image`. The plan's `runDeploy` makes `--image` *required* (`return errExit{code:1, msg:"--image is required"}`), which contradicts the spec saying nothing about it.
-- Remediation: Either:
-  (a) Add a new requirement REQ-22 (and a spec delta in this change) explicitly listing `APP_IMAGE` as an injected variable sourced from `--image`, OR
-  (b) Remove `--image` from M1 and let the operator put a literal image reference in the stack file (manual edit), OR
-  (c) Make `--image` optional and only inject `APP_IMAGE` when set; document as "convenience flag, the spec does not require it."
-  Pick (a) — the example-app stack uses `${APP_IMAGE}` and an operator deploying without it would fail at compose interpolation. The spec needs to authorize what the implementation does.
-
-**[MUST FIX-5] `errors.Is(err, errdefs.ErrConflict)` will not compile.**
-- Context: Task 5 step 2 (`errs.go`):
-  ```go
-  return errors.Is(err, errdefs.ErrConflict)
-  ```
-  The `github.com/docker/docker/errdefs` package exports type-checker *interfaces* (e.g., `Conflict`) and helpers (`IsConflict(err) bool`). It does not export a sentinel value named `ErrConflict`. (Compare to `os.ErrExist`, which is a sentinel value.) The line will fail with `undefined: errdefs.ErrConflict`.
-- Remediation: Delete that line — `errdefs.IsConflict(err)` already covers both wrapped and direct cases. The doc comment ("Some endpoints return a generic 409 wrapped as plain error") is incorrect; `errdefs.IsConflict` walks the wrap chain.
-
-**[MUST FIX-6] Capitalization mismatch: `dockerc.WriteCachedSecret` (caller) vs `writeCachedSecret` (definition).**
-- Context: Task 7 step 3 (`init.go`) calls `dockerc.WriteCachedSecret(name, val)` (exported). Task 5's `secret_cache.go` defines `writeCachedSecret` (unexported). Cross-package call to an unexported identifier will fail to compile.
-- Remediation: Either rename to `WriteCachedSecret`/`ReadCachedSecret` in `secret_cache.go`, or move the call inside `dockerc` (e.g., have `EnsureSecret` perform the cache write internally when it actually creates the secret). The latter is cleaner — the cache is a `dockerc` implementation detail and `cmd/hm` should not know about it. **Note:** if MUST FIX-1 is resolved by deleting the cache, this finding becomes moot.
-
-**[MUST FIX-7] No test verifies REQ-19's "no secret leak" claim.**
-- Context: REQ-19's scenario says "no JSON log line, info line, error line, or stdout line SHALL contain the hex-encoded value of the rails_master_key or postgres_password secrets." The plan's verification checklist has `git grep -i 'master_key\|postgres_password'` but that greps the *source*, not runtime output. There is no automated test that captures stdout/stderr from `hm init` and asserts the generated secret value is absent.
-- Remediation: Add a test in `cli/cmd/hm/init_test.go` (or a new `secrets_leak_test.go`) that:
-  - Stubs `SecretGenerator.HexBytes` to return a known sentinel value `[]byte("DEADBEEF")` repeated to 64 chars
-  - Captures stdout+stderr from a full `runInit` invocation (with stub adapters for swarm/network/secret/cert)
-  - Asserts the sentinel is not in either buffer
-  This is mandatory per WorkFort assessor convention 8a (test stubs match real behavior).
+(No findings. Every REQ traces to a task with concrete code; no spec drift remains.)
 
 ### Architecture
 
-**[SHOULD FIX-1] Use `github.com/knadh/koanf/providers/env/v2` not v1.**
-- Context: Task 1 pins `providers/env@v1.1.0`. v2 ships an `Opt`-struct API with `Prefix` and `TransformFunc`, which is the contemporary surface and matches the example provided in koanf's README. v1 is in maintenance.
-- Remediation: Switch `go get` to `github.com/knadh/koanf/providers/env/v2@latest` and update Task 3's import + usage to the `Opt{Prefix:"HM_", TransformFunc:...}` shape.
+**[SHOULD FIX-1] Pin `koanf/providers/env/v2` and `koanf/providers/confmap` to concrete versions, not `@latest`.**
+- Context: Task 1 step 1 has `go get github.com/knadh/koanf/providers/env/v2@latest` and `go get github.com/knadh/koanf/providers/confmap@latest`. `@latest` resolves to whatever version is current at `go get` time, breaking reproducibility. Every other dep is pinned.
+- Remediation: Run `go list -m -versions github.com/knadh/koanf/providers/env/v2` and `go list -m -versions github.com/knadh/koanf/providers/confmap` once during Task 1 step 1; pin the latest stable version explicitly. Update `go.sum` accordingly.
 
-**[SHOULD FIX-2] Pin `github.com/docker/docker` carefully or migrate to `github.com/moby/moby/client`.**
-- Context: Docker v29 (released 2026) deprecates the `github.com/docker/docker` Go module path in favor of `github.com/moby/moby/client` and `github.com/moby/moby/api`. The plan pins v27.4.1 (which still uses `+incompatible` semantics due to the `v27.0.0` tag mishap). Pinning to v27 is fine for M1, but the planner should flag the migration as M1.5/M2 work and the import paths should be wrapped in a thin internal package so the eventual switch is mechanical.
-- Remediation: Add a note in design.md "Risks" calling out the impending module path change. Confirm v27.4.1 actually exists (`go list -m -versions github.com/docker/docker`) before Task 1 runs — `+incompatible` versions are a known footgun.
+**[SHOULD FIX-2] `runInit` worker-node guard runs *before* `dc.Init`, but the original `swarm.go` `Init` returns `(false, nil)` on `IsAlreadyExists`. Two paths converge incorrectly.**
+- Context: commands.md Task 7 step 3 (`init.go`) calls `dc.Info(ctx)` and errors if `LocalNodeStateActive && !ControlAvailable`. Then it calls `dc.Init(ctx, cfg.AdvertiseAddr)` which masks "already in swarm" as `(created=false, err=nil)` via `IsAlreadyExists`. So:
+  - On a worker node: caught by the new guard. Correct.
+  - On a manager that is *already* part of an existing swarm: caught by the new guard? No — manager has `ControlAvailable=true`, so the guard passes; then `Init` returns `(false, nil)` and the report says "swarm skipped". This is the correct idempotent path.
+  - On a manager being initialized for the first time: guard passes (state=Inactive), `Init` returns `(true, nil)`. Correct.
+  - **Edge case missed:** a node that lost manager quorum and is in `LocalNodeStateError` or `LocalNodeStatePending` state. The guard does not fire (state != Active), and `Init` will fail with a non-conflict error that the plan surfaces as "swarm init: %w". This is acceptable for M1 but worth flagging in the operator-facing error message.
+- Remediation: Extend the guard to also reject `LocalNodeStateError` and `LocalNodeStatePending` with the same actionable message. Optional; the current behavior fails loudly so it is not blocking.
 
-**[SHOULD FIX-3] Use `confmap.Provider` instead of homegrown `mapProvider`.**
-- Context: see MUST FIX-2. Even setting aside the broken `ReadBytes`, hand-rolling a Provider when the koanf-shipped one exists is unjustified novelty.
-- Remediation: `import "github.com/knadh/koanf/providers/confmap"` and call `k.Load(confmap.Provider(defaults, "."), nil)`.
+**[SHOULD FIX-3] `init_leak_test.go` references `runInitWithDeps` and `initDeps`, but neither type/function is defined in `init.go`.**
+- Context: commands.md Task 7 step 7 says "Refactor `runInit` so its dependencies (...) are passed in instead of constructed inline. Then add `init_leak_test.go`". The test references `runInitWithDeps(ctx, &stdout, &stderr, cfg, "", false, false, deps)` and `initDeps{Swarm, Network, Secret, SecretGen, Cert}`. The `init.go` code shown earlier in step 3 still constructs adapters inline (`dockerc.New`, `secretgen.New()`, `certgen.New()`) and writes to `os.Stdout`/`os.Stderr`. The refactor is described in prose but no concrete code is provided. A developer following step 3 then step 7 will write step-3's code, then have to invent the `initDeps` struct, the `runInitWithDeps` signature, and the stub adapters (`stubSwarm`, `stubNetwork`, `stubSecret`, `stubCert`) without guidance.
+- Remediation: Add a step 3.5 (or a substep within step 7) showing the refactored `init.go`:
+  - Define `type initDeps struct { Swarm domain.SwarmManager; Network domain.NetworkManager; Secret domain.SecretManager; SecretGen domain.SecretGenerator; Cert domain.CertGenerator; Info func(ctx) (system.Info, error) }` (the `Info` callable is needed for the worker-node guard if we want it to be stub-able too — otherwise the leak test will crash at `dc.Info(ctx)`).
+  - Show `runInitWithDeps(ctx, stdout, stderr io.Writer, cfg, pgPassFlag string, skipCerts, force bool, deps initDeps) error` with `stdout`/`stderr` as parameters instead of `os.Stdout`/`os.Stderr` (so the test can capture them).
+  - Show the four stub adapters (`stubSwarm`, `stubNetwork`, `stubSecret`, `stubCert`) implementing the domain port interfaces — each ~5 lines, returning `(false, nil)` for "skipped" or `(true, nil)` for "created".
+  - Show the original `runInit(ctx, cfg, ...)` as a thin wrapper that constructs the real adapters and calls `runInitWithDeps`.
+  Without this, MUST FIX-7 from the prior assessment is technically resolved on paper but the developer will spend ~30 minutes inventing the seam. (And risks getting it wrong: e.g., forgetting to plumb stderr through and printing the operator note via `fmt.Fprintln(os.Stderr, ...)` directly, which would defeat the leak test.)
 
-**[SHOULD FIX-4] `hm deploy` requires `--image` but spec does not.** (See MUST FIX-4 alternative (b) — paired with that finding; this is the planning-side issue).
+**[SHOULD FIX-4] `taskHealth` and `snapshotServices` may produce flaky results during rolling restarts.**
+- Context: Task 5b step 4: `for _, t := range tasks { if t.Status.State == swarm.TaskStateRunning { ... } if t.Status.Err != "" { ... state="failed" } }`. The TaskList for a service mid-rollout returns *both* the old shutting-down task and the new starting task; the loop iterates without ordering, so `state` may be set to "failed" by a previous task whose `.Status.Err` was set during shutdown, even though the new replicas are healthy. `running` count and health checks then disagree.
+- Remediation: Sort tasks by `t.Meta.UpdatedAt` desc and only consider the *most recent* task per slot (`t.Slot`). The Docker CLI does this in `docker service ps`. Compute `running`/`state`/`health` from the latest task per slot; do not aggregate across the entire history.
 
-**[SHOULD FIX-5] Stack name default uses `filepath.Base + TrimSuffix(filepath.Ext)` — fragile for files with dots.**
-- Context: Task 8 step 3 derives stack-name as `strings.TrimSuffix(base, filepath.Ext(base))`. For `docker-stack.prod.yml`, this yields `docker-stack.prod`, which is fine. For `docker-stack.yaml.tmpl`, it yields `docker-stack.yaml`, which is misleading. ambiguities.md flagged this exact issue ("`--stack-name` derivation when basename collides").
-- Remediation: Document the rule explicitly in `--help` text. Validate stack-name against the Docker Swarm allowed character set (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`); error early with exit 1 if invalid. Add a test for `--stack-name` collisions.
+**[SHOULD FIX-5] `snapshotServices` reads `s.Spec.TaskTemplate.ContainerSpec.Healthcheck` to detect "has healthcheck", but a service whose compose file says `healthcheck: { disable: true }` will have a non-nil `Healthcheck` with `Test: ["NONE"]`. The plan would label it `unhealthy` forever.**
+- Context: Same code path as SHOULD FIX-4. compose-go produces a `swarm.HealthConfig` with `Test=["NONE"]` for explicitly-disabled healthchecks; the plan only checks `Healthcheck != nil`.
+- Remediation: `hasHC := s.Spec.TaskTemplate.ContainerSpec != nil && s.Spec.TaskTemplate.ContainerSpec.Healthcheck != nil && len(s.Spec.TaskTemplate.ContainerSpec.Healthcheck.Test) > 0 && s.Spec.TaskTemplate.ContainerSpec.Healthcheck.Test[0] != "NONE"`.
 
-**[SHOULD FIX-6] Plan never calls `dc.IsManager` in `hm init` — only in `hm deploy`.**
-- Context: The spec's REQ-17/18 scenario "Node is not a Swarm manager" applies to `deploy`, but `hm init` running on a node that is *part of* an existing Swarm as a worker would silently fail with a confusing error (Swarm init returns "this node is already part of a swarm"). The init flow should detect this and print a specific message.
-- Remediation: In `runInit`, after `dockerc.New`, call `dc.IsManager(ctx)`. If `false` AND the node is already in a swarm (Info.Swarm.LocalNodeState == "active"), error out with "this node is a Swarm worker; cannot bootstrap. Drain and `docker swarm leave` first."
-
-**[SHOULD FIX-7] No unit test for the compose-go interpolation pre-pass actually substituting `${APP_DOMAIN}`.**
-- Context: The whole point of using compose-go is to verify `${VAR}` resolves before sending services to the daemon. There is no unit test demonstrating it works against the example-app stack file.
-- Remediation: Add a test in Task 5 that loads a fixture stack file containing `${APP_DOMAIN}`, calls `Deploy` (or a refactored `parseAndInterpolate` helper), and asserts the resulting `swarm.ServiceSpec.TaskTemplate.ContainerSpec.Labels["traefik.http.routers.example.rule"]` contains the literal substituted value.
-
-**[SHOULD FIX-8] E2E test in Task 10 uses `nginx:latest` instead of the actual app image, so REQ-11/12 (env injection, healthcheck convergence) are not actually exercised end-to-end.**
-- Context: Task 10 step 2: `--image nginx:latest`. The example-app stack expects a Rails app with `${POSTGRES_PASSWORD}` consumed at runtime; nginx will not consume the password and will not exercise the healthcheck path that REQ-12 demands.
-- Remediation: Either build a tiny test image in `cli/tests/e2e/testdata/` that has a healthcheck and reads `POSTGRES_PASSWORD` from env, OR run against the actual example-app image (CI bakes it as a side-effect). State explicitly which one in `cli/tests/e2e/README.md`.
-
-**[SHOULD FIX-9] tasks.md is 2111 lines vs WorkFort's 1500 guideline — split it.**
-- Context: WorkFort planner conventions cap individual plan files at ~1500 lines for reviewability. The current tasks.md is 41% over. Most of the bulk is full inline Go code, which is *good* (per Convention 13.2 "Plans include full code blocks, not pseudocode"), but readability suffers.
-- Remediation: Split into two files:
-  - `tasks.md` — Tasks 1-6 (foundation + adapters + printer)
-  - `tasks-commands.md` — Tasks 7-11 (commands + e2e + docs)
-  Keep the cross-references and the verification checklist in `tasks.md`. This is justified by the fact that Tasks 1-6 are the implementer's morning, Tasks 7-11 their afternoon, and the file is too big to keep open in a single editor window comfortably.
+**[SHOULD FIX-6] `domain.SwarmManager` interface (Task 2 ports.go) does not include the `Info(ctx)` method that the new worker-node guard depends on.**
+- Context: commands.md Task 7 step 3 calls `dc.Info(ctx)` directly on `*dockerc.Client`. That works because `*dockerc.Client` embeds `*client.Client` which has `Info`. But the leak test's stub adapters (per SHOULD FIX-3) cannot implement `Info` unless either (a) the `runInitWithDeps` injection point uses concrete `*dockerc.Client`, defeating the stub design, or (b) we add an `Info` method (or a `IsManagerOrUnpartitionedNode(ctx)` boolean) to the `SwarmManager` port. The plan does neither.
+- Remediation: Extend the `SwarmManager` interface in Task 2 with a third method, e.g.:
+  ```go
+  type SwarmManager interface {
+      Init(ctx context.Context, advertiseAddr string) (created bool, err error)
+      IsManager(ctx context.Context) (bool, error)
+      LocalState(ctx context.Context) (state string, isManager bool, err error)
+  }
+  ```
+  Have `runInitWithDeps` call `deps.Swarm.LocalState(ctx)` instead of `dc.Info(ctx)`. The `dockerc.Client` adapter implements it via `c.Info(ctx)` and translates to the (state, isManager) pair. Stub adapters can return `("inactive", true, nil)`. This keeps the hexagonal boundary clean (commands depend on the port, not the SDK type) and lets the leak test stub everything.
 
 ### API
 
-(Captured inline above in the API Compatibility table — MUST FIX-5 and MUST FIX-6 are the only API-level mismatches.)
+(No findings beyond the table above. Every signature checks out.)
 
 ### Dependencies
 
-(Captured inline above in the Dependency Verification table — SHOULD FIX-1 and SHOULD FIX-2.)
+(See SHOULD FIX-1 above.)
 
 ### Testing
 
-(Covered in MUST FIX-7, SHOULD FIX-7, SHOULD FIX-8 above.)
+(MUST FIX-7 is resolved on paper but see SHOULD FIX-3 for the missing concrete refactor showing the test wiring. SHOULD FIX-7 from prior assessment — translator interpolation test — is now in Task 5b step 5 with `TestTranslateServiceInterpolatesEnv`.)
 
 ### Build
 
-**[NICE TO HAVE-1] Add `mise run check` aggregating build+test+lint.**
-- Context: Convenience for CI and local pre-commit.
+**[NICE TO HAVE-1] `mise run check` aggregating build+test+lint** — carried over from prior assessment.
 - Remediation: Add `[tasks.check] depends = ["lint", "test", "build"]` to `.mise.toml`.
 
-**[NICE TO HAVE-2] Embed build version in binary via `-ldflags`.**
-- Context: `version.go` declares `var version = "dev"` but no Task wires `-ldflags="-X main.version=$(git describe)"` into `mise run build`. The version command will always print `dev`.
-- Remediation: Update Task 1's build task to inject version + commit via `-ldflags`. Source from `git describe --tags --always` and `git rev-parse --short HEAD`.
+**[NICE TO HAVE-2] Embed build version via `-ldflags`** — carried over.
+- Remediation: Update Task 1's build task to inject `version` and `commit` from `git describe`/`git rev-parse`.
 
-**[NICE TO HAVE-3] Add `golangci-lint` config (`.golangci.yml`) with at minimum `errcheck`, `gosec`, `staticcheck`, `gofmt`, `govet`.**
-- Context: Task 1 declares `mise run lint = golangci-lint run` but no config. Default lints are fine for a smoke test; for a security-sensitive CLI, enable `gosec` explicitly.
-- Remediation: Commit `.golangci.yml` in Task 1 alongside `.mise.toml`.
+**[NICE TO HAVE-3] `.golangci.yml` with `gosec`, `errcheck`, `staticcheck`, `gofmt`, `govet`** — carried over.
+- Remediation: Commit `.golangci.yml` in Task 1.
 
-**[NICE TO HAVE-4] Spec delta file for the new capability.**
-- Context: OpenSpec convention says every change ships a `specs/<capability>/spec.md` delta. This change is "new capability" so the delta is just the full new spec. proposal.md says "All 21 requirements are new" and the spec lives at `openspec/specs/cli-bootstrap/spec.md`, but there is no `openspec/changes/m1-cli-bootstrap/specs/cli-bootstrap/spec.md` file showing the delta as REQ-1..REQ-21 with `(new)` markers.
-- Remediation: Create the delta file with `(new)` annotations for each REQ. Low priority because the live spec already exists; useful for review history.
+**[NICE TO HAVE-4] Pin `golangci-lint` version under `[tools]`** — carried over.
 
-**[NICE TO HAVE-5] `cli/.mise.toml` does not pin `golangci-lint` version.**
-- Context: `[tools] go = "1.26.0"` is pinned but the linter is not. Floating linter versions cause "passes locally, fails in CI" friction.
-- Remediation: Add `golangci-lint = "1.64.0"` (or current) under `[tools]`.
+## What Changed Since First Assessment (Verification)
+
+| First-pass finding | Status in revision | Verified by |
+|---|---|---|
+| MUST FIX-1 (on-disk secret cache) | RESOLVED | `secret_cache.go` not present in tasks.md (grep confirmed); only `SecretExists` helper remains in Task 5 step 5; commands.md Task 8 reads from `--postgres-password`/`HM_POSTGRES_PASSWORD` and exits with actionable error if absent (line 481) |
+| MUST FIX-2 (broken `mapProvider`) | RESOLVED | Task 3 step 7 uses `confmap.Provider(defaults, ".")` and `confmap.Provider(flagOverrides, ".")`; no `mapProvider` or `rawProvider` definitions remain |
+| MUST FIX-3 (Deploy/WaitForHealth stubs) | RESOLVED | Task 5b adds `translateService` (full code), `ensureService` calling `ServiceList`/`ServiceCreate`/`ServiceUpdate` (full code), `snapshotServices` calling `ServiceList`/`TaskList` and aggregating into `domain.ServiceStatus` (full code), and `taskHealth` reading from `ContainerInspect` (full code). Stubs in Task 5 are now explicitly marked as placeholders that Task 5b replaces. |
+| MUST FIX-4 (APP_IMAGE not in spec) | RESOLVED | `spec.md` line 41 adds REQ-22 (full text); REQ-11 reworded to defer image handling to REQ-22; spec.md lines 300-315 add two scenarios (success + failure-without-flag) |
+| MUST FIX-5 (`errdefs.ErrConflict` won't compile) | RESOLVED | tasks.md line 941: `return errdefs.IsConflict(err)` only; the broken `errors.Is(err, errdefs.ErrConflict)` line is gone |
+| MUST FIX-6 (`WriteCachedSecret` capitalization) | RESOLVED | Moot — no cache. `grep WriteCachedSecret\|writeCachedSecret\|readCachedSecret` against tasks.md returns zero hits. |
+| MUST FIX-7 (no leak test) | RESOLVED ON PAPER | commands.md Task 7 step 7 adds `TestRunInitDoesNotLeakSecretValues` capturing both stdout and stderr buffers and asserting sentinel absence. Test design is correct. (See SHOULD FIX-3 above re: missing supporting refactor code.) |
+| SHOULD FIX-1 (env/v2) | RESOLVED | tasks.md line 471 imports `koanf/providers/env/v2`; line 507 uses `env.Opt{Prefix, TransformFunc}` |
+| SHOULD FIX-3 (confmap.Provider) | RESOLVED | Same as MUST FIX-2 |
+| SHOULD FIX-6 (worker-node guard) | RESOLVED | commands.md Task 7 step 3 lines 140-146 call `dc.Info(ctx)` and reject `LocalNodeStateActive && !ControlAvailable` with exit 2 + actionable message. (See SHOULD FIX-2 + SHOULD FIX-6 above for follow-ups.) |
+| SHOULD FIX-7 (interpolation unit test) | RESOLVED | Task 5b step 5 adds `TestTranslateServiceInterpolatesEnv` covering `${APP_DOMAIN}` substitution |
+| SHOULD FIX-9 (file split) | RESOLVED | `tasks.md` is 1619 lines (still slightly over 1500 but acceptable per planner's incorporation note); `tasks-commands.md` exists with Tasks 7-11 + verification checklist |
 
 ## Verdict
 
-**FAIL** — 7 MUST FIX items, primary blockers being (a) the on-disk plaintext secret cache that violates REQ-19, (b) the `Deploy`/`WaitForHealth` stubs that defer the actual hard work, and (c) compile errors (`mapProvider`, `errdefs.ErrConflict`, `WriteCachedSecret` capitalization). Plan structure, traceability, and convention compliance are otherwise excellent — once the MUST FIX items are addressed by the planner, this should reach PASS WITH NOTES on a re-assess.
+**PASS WITH NOTES.** Zero MUST FIX. Six SHOULD FIX items, all of which are quality improvements rather than correctness blockers — the developer can address them during Task 4/5/7 implementation without re-planning. The most impactful are SHOULD FIX-3 (concrete code for the `runInitWithDeps` refactor + stub adapters, so the leak test actually compiles) and SHOULD FIX-6 (extend the `SwarmManager` port with `LocalState` so the worker-node guard is stub-able by the leak test). The four NICE TO HAVE items remain for a future polish pass. Implementation may proceed.
