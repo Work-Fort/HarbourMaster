@@ -140,6 +140,59 @@ end
 
 **Rationale:** The login page must remain accessible from any IP so operators can diagnose connectivity. Brute-force attacks from non-allowlisted IPs are mitigated by `LoginRateLimiter` (5/min per IP, 10/hour per email). Blocking the login page would prevent operators from even discovering whether the service is reachable during allowlist misconfiguration.
 
+### 10. API Token Storage — SHA-256 Digest Only
+
+**Decision:** Store only the SHA-256 digest of API tokens in the `api_tokens` table. The plaintext token is returned exactly once in the `create` response and never persisted.
+
+**Rationale:** If the database is compromised, stored digests are not reversible to usable tokens. SHA-256 is a one-way hash — an attacker cannot reconstruct the original token from the digest. This follows the same pattern as GitHub's personal access tokens and Railway's API tokens.
+
+**Trade-off:** Lost tokens cannot be recovered. Users must create a new token if the original is lost. This is intentional — it reduces the blast radius of a database leak.
+
+### 11. Non-Expiring Tokens Permitted
+
+**Decision:** `expires_at` is nullable. When null, the token never expires.
+
+**Rationale:** Automation use cases (CI/CD pipelines, monitoring scripts) need persistent tokens. Requiring expiry would force operators to build token rotation infrastructure before they can deploy. However, the CLI help text documents this as a security trade-off and recommends periodic rotation.
+
+**Mitigation:** `last_used_at` tracking allows operators to identify stale tokens for cleanup. Future milestones may add a "stale token" warning in `hm auth whoami`.
+
+### 12. Bearer Auth Precedence Over Session
+
+**Decision:** When an `Authorization: Bearer <token>` header is present, the controller authenticates via `ApiToken.authenticate()` and does NOT fall back to session if the token is invalid. Invalid tokens produce a hard 401.
+
+**Rationale:** Mixing auth mechanisms silently would mask token misconfiguration. If a CLI sends a bearer token and it fails, the operator must know immediately rather than being silently authenticated via a stale browser cookie that happened to be sent.
+
+### 13. CLI Credential Storage — XDG + Mode 0600
+
+**Decision:** Store credentials at `$XDG_CONFIG_HOME/hm/credentials.yaml` (fallback: `$HOME/.config/hm/credentials.yaml`) with file mode `0600`.
+
+**Rationale:** XDG Base Directory Specification is the standard for Unix user config. Mode 0600 prevents other users on the same system from reading the token. The config file is separate from `config.yaml` (which stores non-sensitive preferences like docker_socket path) to allow `.gitignore` patterns that exclude only secrets.
+
+**Format:**
+```yaml
+token: <64-char hex>
+user: <email>
+controller_url: <url>
+```
+
+### 14. CLI Login Flow — Session-Then-Token
+
+**Decision:** `hm auth login` first authenticates via the session endpoint (POST /session with email/password), then requests a token from the token issuance endpoint using the session cookie.
+
+**Rationale:** The spec explicitly states "Tokens are issued via session-authenticated endpoints only — there is no direct username/password-to-token exchange without first establishing a session." This two-step flow means the token endpoint only needs to check `session[:admin_user_id]`, keeping the security boundary clean. Rate limiting applies at the session layer, not the token layer.
+
+### 15. Token Revocation on Logout
+
+**Decision:** `hm auth logout` calls DELETE on the controller to revoke the token before removing the local credentials file. If the controller is unreachable, the local file is still removed with a warning.
+
+**Rationale:** Revocation ensures the token cannot be reused if it was exfiltrated. The graceful degradation (remove local file even if revocation fails) prevents the operator from being locked into a broken state when the controller is down.
+
+### 16. Controller Client Package (controllerc)
+
+**Decision:** A dedicated `cli/internal/controllerc` package wraps `http.Client` with automatic bearer token injection and 401 handling.
+
+**Rationale:** All future CLI commands (M3: `hm status`, `hm services`, etc.) will need authenticated controller access. Centralizing token injection prevents repetition and ensures consistent 401 error messaging ("Run `hm auth login` first.") across all commands.
+
 ## Gem Versions (Verified 2026-05-03)
 
 | Gem | Version Constraint | Latest Verified | Notes |
@@ -170,16 +223,18 @@ harbour-master/                         (existing Rails app)
 │   │   ├── saml_auth_adapter.rb        [NEW]
 │   │   └── oidc_auth_adapter.rb        [NEW]
 │   ├── controllers/
-│   │   ├── application_controller.rb   [MODIFY]
+│   │   ├── application_controller.rb   [MODIFY - Plan B + Plan D bearer auth]
 │   │   ├── concerns/
 │   │   │   └── login_rate_limiter.rb   [NEW]
+│   │   ├── api_tokens_controller.rb    [NEW - Plan D]
 │   │   ├── sessions_controller.rb      [NEW]
 │   │   └── omniauth_callbacks_controller.rb [NEW]
 │   ├── domain/
 │   │   └── ports/
 │   │       └── authentication_port.rb  [NEW]
 │   ├── models/
-│   │   └── admin_user.rb              [NEW]
+│   │   ├── admin_user.rb              [NEW - Plan A, MODIFY Plan D (has_many)]
+│   │   └── api_token.rb              [NEW - Plan D]
 │   └── views/
 │       └── sessions/
 │           └── new.html.erb           [NEW]
@@ -193,14 +248,16 @@ harbour-master/                         (existing Rails app)
 ├── db/
 │   └── migrate/
 │       ├── XXXX_create_admin_users.rb [NEW]
-│       └── XXXX_create_sessions.rb    [NEW]
+│       ├── XXXX_create_sessions.rb    [NEW]
+│       └── XXXX_create_api_tokens.rb  [NEW - Plan D]
 ├── lib/
 │   └── tasks/
 │       └── admin.rake                 [NEW]
 ├── Dockerfile                         [NEW]
 └── spec/
     ├── models/
-    │   └── admin_user_spec.rb         [NEW]
+    │   ├── admin_user_spec.rb         [NEW]
+    │   └── api_token_spec.rb          [NEW - Plan D]
     ├── adapters/
     │   ├── local_auth_adapter_spec.rb [NEW]
     │   ├── saml_auth_adapter_spec.rb  [NEW]
@@ -214,13 +271,28 @@ harbour-master/                         (existing Rails app)
     │   └── ports/
     │       └── authentication_port_spec.rb [NEW]
     ├── requests/
+    │   ├── api_tokens_spec.rb         [NEW - Plan D]
     │   ├── authentication_spec.rb     [NEW]
+    │   ├── bearer_auth_spec.rb        [NEW - Plan D]
     │   └── ip_allowlist_spec.rb       [NEW]
     ├── support/
     │   └── shared_examples/
     │       └── authentication_port.rb [NEW]
     └── system/
         └── login_spec.rb             [NEW]
+
+docker-deployment/cli/                 (Go CLI)
+├── cmd/hm/
+│   ├── auth.go                        [NEW - Plan D]
+│   ├── auth_test.go                   [NEW - Plan D]
+│   └── root.go                        [MODIFY - register auth cmd]
+└── internal/
+    ├── credentials/
+    │   ├── credentials.go             [NEW - Plan D]
+    │   └── credentials_test.go        [NEW - Plan D]
+    └── controllerc/
+        ├── client.go                  [NEW - Plan D]
+        └── client_test.go             [NEW - Plan D]
 
 docker-deployment/example-app/        (deployment repo)
 ├── scripts/
@@ -286,8 +358,13 @@ Logout:
 | Layer | What | How |
 |-------|------|-----|
 | Model unit | AdminUser validations, `sso_user?`, password hashing | RSpec model specs |
+| Model unit | ApiToken expired?, authenticate, digest uniqueness | RSpec model specs |
 | Port compliance | All adapters respond to port methods | Shared examples |
 | Adapter unit | LocalAuth success/failure/SSO-guard, SAML/OIDC JIT provisioning | RSpec with mocked requests |
 | Controller request | Login flow, logout, rate limiting, IP allowlist | Request specs |
+| Controller request | ApiTokensController create/destroy, bearer auth in ApplicationController | Request specs |
+| CLI unit | credentials package: Save/Load/Remove, file mode, XDG paths | Go unit tests |
+| CLI unit | controllerc package: bearer injection, 401 handling | Go unit tests with httptest |
+| CLI integration | auth login/logout/whoami commands | Go tests with httptest server |
 | System | Full local login flow, SSO redirect | Capybara + Cuprite |
 | Integration | Dockerfile builds, entrypoint reads secrets | Docker build in CI |
