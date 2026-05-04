@@ -45,6 +45,7 @@ module OmniAuth
         raise ConfigurationError, "verification_uri is required" unless @verification_uri
         raise ConfigurationError, "authentication_url is required" unless @authentication_url
 
+        storage # ensure lazy @storage is initialized before freeze
         freeze
       end
 
