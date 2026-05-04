@@ -12,6 +12,7 @@ import (
 	composetypes "github.com/compose-spec/compose-go/v2/types"
 	dockertypes "github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/swarm"
 
 	"github.com/kazw/docker-deployment/cli/internal/domain"
@@ -255,7 +256,7 @@ func envMapToSlice(m map[string]string) []string {
 }
 
 func (c *Client) networkID(ctx context.Context, name string) (string, error) {
-	n, err := c.NetworkInspect(ctx, name, dockertypes.NetworkInspectOptions{})
+	n, err := c.NetworkInspect(ctx, name, network.InspectOptions{})
 	if err != nil {
 		return "", err
 	}

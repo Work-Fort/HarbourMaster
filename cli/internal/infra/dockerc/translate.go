@@ -211,7 +211,7 @@ func resolveSecrets(ctx context.Context, r resolver, secs []types.ServiceSecretC
 		}
 		var mode uint32 = 0o444
 		if s.Mode != nil {
-			mode = *s.Mode
+			mode = uint32(*s.Mode)
 		}
 		out = append(out, &swarm.SecretReference{
 			SecretID:   id,
