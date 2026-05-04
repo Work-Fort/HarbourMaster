@@ -88,17 +88,22 @@ func runInitWithDeps(ctx context.Context, stdout, stderr io.Writer, cfg *config.
 
 	report := domain.BootstrapReport{}
 
-	created, err := deps.Swarm.Init(ctx, cfg.AdvertiseAddr)
-	if err != nil {
-		return fmt.Errorf("swarm init: %w", err)
+	var swarmCreated bool
+	if state == "active" && isManager {
+		swarmCreated = false
+	} else {
+		swarmCreated, err = deps.Swarm.Init(ctx, cfg.AdvertiseAddr)
+		if err != nil {
+			return fmt.Errorf("swarm init: %w", err)
+		}
 	}
-	line := domain.ResourceLine{Name: "swarm", Status: status(created)}
-	if created {
+	line := domain.ResourceLine{Name: "swarm", Status: status(swarmCreated)}
+	if swarmCreated {
 		line.Detail = "advertise-addr=" + cfg.AdvertiseAddr
 	}
 	report.Lines = append(report.Lines, line)
 
-	created, err = deps.Network.EnsureOverlay(ctx, "traefik_public", true)
+	created, err := deps.Network.EnsureOverlay(ctx, "traefik_public", true)
 	if err != nil {
 		return fmt.Errorf("network create: %w", err)
 	}
