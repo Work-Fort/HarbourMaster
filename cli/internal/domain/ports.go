@@ -17,7 +17,6 @@ type NetworkManager interface {
 
 type SecretManager interface {
 	EnsureSecret(ctx context.Context, name string, data []byte) (created bool, err error)
-	ReadSecret(ctx context.Context, name string) ([]byte, error)
 }
 
 type CertGenerator interface {
