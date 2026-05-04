@@ -1,6 +1,8 @@
 require_relative "device_authorization/version"
 require_relative "device_authorization/errors"
 require_relative "device_authorization/config"
+require_relative "device_authorization/code_generator"
+require_relative "device_authorization/code_validator"
 
 module OmniAuth
   module DeviceAuthorization
