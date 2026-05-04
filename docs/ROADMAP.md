@@ -1,6 +1,6 @@
 # HarbourMaster Incremental Delivery Roadmap
 
-This document lays out the incremental delivery plan for HarbourMaster, the admin microservice that manages Docker Swarm infrastructure through a unified dashboard. Each milestone delivers working, testable functionality that builds on the previous one. The example-app remains independently deployable at every milestone.
+This document lays out the incremental delivery plan for HarbourMaster, the controller that manages Docker Swarm infrastructure through a unified dashboard. Each milestone delivers working, testable functionality that builds on the previous one. The example-app remains independently deployable at every milestone.
 
 For full architectural context, see [ARCHITECTURE.md](ARCHITECTURE.md). For implementation details, see [ADMIN_SERVICE_PLAN.md](ADMIN_SERVICE_PLAN.md).
 
@@ -15,6 +15,7 @@ The example-app serves as:
 1. **A reference implementation of deployment patterns** — demonstrates the canonical way to deploy a Rails application with Docker Swarm, Traefik, PostgreSQL, and Solid adapters
 2. **A standalone deployment for users who don't want HarbourMaster** — operators who prefer shell scripts and YAML files can use the example-app as-is, forever
 3. **A test fixture for validating HarbourMaster's management of real services** — HarbourMaster is tested against the example-app's running stack to verify that its Docker Swarm management, Traefik configuration, and PostgreSQL backup features work correctly with real services
+
 
 This guarantee is enforced by a simple rule: every pull request that modifies example-app/ must include a passing deployment test that deploys the example-app stack without HarbourMaster present.
 
@@ -67,7 +68,7 @@ Auth is a cross-cutting concern and belongs early in the dependency chain. All a
 The current state of the project. Everything needed to deploy the example-app to Docker Swarm exists and works. The HarbourMaster Rails application has been scaffolded with engine skeletons and hexagonal directory structures in place.
 
 - **Delivers:** A working Docker Swarm deployment of the example-app with Traefik ingress, TLS offloading, rate limiting, PostgreSQL, Solid Queue workers, and manual backup/restore scripts. A scaffolded HarbourMaster Rails application with three engine skeletons and gem dependencies installed.
-- **Builds:** Rails 8.1.3 app scaffold at `/home/kazw/Work/harbour-master`, three mountable engine skeletons (`harbour_master-postgres`, `harbour_master-traefik`, `harbour_master-apps`), hexagonal directory structure (`domain/ports/`, `domain/services/`, `domain/entities/`, `adapters/`), Gemfile with dry-rb, docker-api, faraday, voidable-hotwire, rspec-rails, and authentication gems.
+- **Builds:** Rails 8.1.3 app scaffold in `controller/`, three mountable engine skeletons (`harbour_master-postgres`, `harbour_master-traefik`, `harbour_master-apps`) in `engines/`, hexagonal directory structure (`domain/ports/`, `domain/services/`, `domain/entities/`, `adapters/`), Gemfile with dry-rb, docker-api, faraday, voidable-hotwire, rspec-rails, and authentication gems.
 - **Tests:** Example-app deploys successfully to Docker Swarm. All four services (traefik, web, worker, db) start and pass health checks. Traefik routes HTTPS traffic to the web service. Rate limiting applies to `/api` routes. Backup and restore scripts execute successfully.
 - **Docs:** ARCHITECTURE.md, ADMIN_SERVICE_PLAN.md, DEPLOYMENT.md are complete and current.
 - **Example-app:** Fully deployable standalone with manual scripts. All scripts functional: `backup-postgres.sh`, `restore-postgres.sh`, `generate-csr.sh`, `generate-self-signed-cert.sh`.
@@ -117,8 +118,8 @@ All authentication — local password auth, SAML 2.0 SSO, and OpenID Connect SSO
   - `admin:create_user` rake task for seeding admin users
   - Login view with Voidable components (`void-input`, `void-button`, `void-alert` for flash messages) — shows SSO button when `AUTH_STRATEGY` is `saml` or `oidc`
   - SSO configuration stored in Rails encrypted credentials (`saml:`, `oidc:` keys)
-  - Admin Dockerfile (multi-stage build with `postgresql-client-17`)
-  - Admin service definition in docker-stack.yml with Docker socket mount, manager-node constraint, Traefik labels for `admin.APP_DOMAIN`
+  - Controller Dockerfile (multi-stage build with `postgresql-client-17`)
+  - Controller service definition in docker-stack.yml with Docker socket mount, manager-node constraint, Traefik labels for `admin.APP_DOMAIN`
   - `scripts/init-admin-db.sql` — creates `harbour_master_production` database on first PostgreSQL boot
   - `admin_master_key` Docker secret
 - **Tests:**
@@ -128,7 +129,7 @@ All authentication — local password auth, SAML 2.0 SSO, and OpenID Connect SSO
   - System (Capybara + Cuprite): Full local login flow, SSO redirect triggers correctly
   - Security: JIT provisioning creates `AdminUser` with random password, SSO users cannot log in via password form
 - **Docs:** Add authentication configuration guide (local auth setup, SAML setup with Okta/Azure AD, OIDC setup with Google/Auth0). Update ARCHITECTURE.md section 4.1 to reflect implemented state. Update security section of ARCHITECTURE.md. Add troubleshooting section for common SSO issues. Add HarbourMaster deployment steps to DEPLOYMENT.md.
-- **Example-app:** Unchanged — all scripts remain functional, no modifications to docker-stack.yml beyond adding the admin service definition. The example-app deploys and operates identically with or without the admin service. SSO is a HarbourMaster-only feature with no impact on the example-app.
+- **Example-app:** Unchanged — all scripts remain functional, no modifications to docker-stack.yml beyond adding the controller service definition. The example-app deploys and operates identically with or without the controller. SSO is a HarbourMaster-only feature with no impact on the example-app.
 - **Depends on:** Milestone 1.
 
 ---
@@ -152,7 +153,7 @@ The dashboard shell — the container that engines will populate with widgets. A
   - System (Capybara + Cuprite): Dashboard renders with layout and system status after login
   - CLI: `hm status` integration tests
 - **Docs:** Update ARCHITECTURE.md dashboard section. Add dashboard usage documentation.
-- **Example-app:** Unchanged — all scripts remain functional. The example-app deploys and operates identically with or without the admin service.
+- **Example-app:** Unchanged — all scripts remain functional. The example-app deploys and operates identically with or without the controller.
 - **Depends on:** Milestone 2.
 
 ---

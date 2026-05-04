@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the full architecture of the Docker Deployment project: a Rails 8.1.3 application deployed to a single bare-metal server using Docker Swarm. It covers the current production state as well as the planned evolution toward process type splitting and an admin microservice.
+This document describes the full architecture of the Docker Deployment project: a Rails 8.1.3 application deployed to a single bare-metal server using Docker Swarm. It covers the current production state as well as the planned evolution toward process type splitting and the HarbourMaster controller.
 
 ---
 
@@ -22,7 +22,7 @@ This document describes the full architecture of the Docker Deployment project: 
   - [3.3 Implementation Approach](#33-implementation-approach)
   - [3.4 Traefik Routing Changes](#34-traefik-routing-changes)
   - [3.5 Deployment and Scaling](#35-deployment-and-scaling)
-- [4. Planned Architecture: Admin Microservice](#4-planned-architecture-admin-microservice)
+- [4. Planned Architecture: HarbourMaster Controller](#4-planned-architecture-harbourmaster-controller)
   - [4.1 Purpose](#41-purpose)
   - [4.2 Engine: Postgres/Barman](#42-engine-postgresbarman)
   - [4.3 Engine: Traefik](#43-engine-traefik)
@@ -52,7 +52,7 @@ This repository contains two things:
 
 2. **Infrastructure and deployment configuration** — Docker Swarm stack definitions, Traefik proxy config, deployment scripts, CI/CD workflows, and comprehensive deployment documentation. These are the primary deliverables of this project.
 
-The dummy app exists solely to prove that the infrastructure works end-to-end. The real production application will be the **HarbourMaster** admin microservice (see [ADMIN_SERVICE_PLAN.md](ADMIN_SERVICE_PLAN.md)), which manages Docker Swarm infrastructure through a unified dashboard.
+The dummy app exists solely to prove that the infrastructure works end-to-end. The real production application will be the **HarbourMaster controller** (see [ADMIN_SERVICE_PLAN.md](ADMIN_SERVICE_PLAN.md)), which manages Docker Swarm infrastructure through a unified dashboard.
 
 The project deploys to a **single bare-metal Ubuntu 24.04 server** running **Docker Swarm in single-node mode**. The Swarm is initialized with `--advertise-addr 127.0.0.1` so that management traffic is bound to loopback and no external nodes can join.
 
@@ -119,7 +119,7 @@ All three adapters share the single PostgreSQL database. The project originally 
 
 The dummy app demonstrates the deployment patterns that any HarbourMaster-managed Rails application should follow: Docker multi-stage build, health check endpoint, entrypoint with DB readiness check, Solid Queue worker process, Traefik routing labels, rolling updates, and encrypted credentials via Docker secrets.
 
-The real production application will be the **HarbourMaster** admin microservice (documented in [ADMIN_SERVICE_PLAN.md](ADMIN_SERVICE_PLAN.md)), which will use this same infrastructure pattern for its own deployment.
+The real production application will be the **HarbourMaster controller** (documented in [ADMIN_SERVICE_PLAN.md](ADMIN_SERVICE_PLAN.md)), which will use this same infrastructure pattern for its own deployment.
 
 ### 2.3 Service Topology
 
@@ -345,18 +345,18 @@ The `update_config` with `order: start-first` applies to each service independen
 
 ---
 
-## 4. Planned Architecture: Admin Microservice
+## 4. Planned Architecture: HarbourMaster Controller
 
 ### 4.1 Purpose
 
-A separate Rails application for managing the deployment infrastructure. Rather than building admin functionality into the main application, a dedicated service provides:
+A separate Rails application for managing the deployment infrastructure. Rather than building management functionality into the main application, a dedicated controller provides:
 
 - **Separation of concerns** — infrastructure management is a distinct domain from the business application
-- **Independent deployment** — the admin service can be updated without touching the production app
+- **Independent deployment** — the controller can be updated without touching the production app
 - **Security isolation** — Docker socket access and database management tools are confined to a single, tightly controlled service
-- **Different access patterns** — the admin service is used by operators, not end users
+- **Different access patterns** — the controller is used by operators, not end users
 
-The admin service is structured as a Rails application with three Rails engines, each responsible for a distinct infrastructure domain. The engines follow hexagonal architecture principles (see [section 5](#5-hexagonal-architecture)).
+The controller is structured as a Rails application with three Rails engines, each responsible for a distinct infrastructure domain. The engines follow hexagonal architecture principles (see [section 5](#5-hexagonal-architecture)).
 
 ### 4.2 Engine: Postgres/Barman
 
@@ -387,11 +387,11 @@ Manages Traefik's dynamic configuration through its HTTP provider mechanism.
 
 **How it works:**
 
-Traefik v3 supports an [HTTP provider](https://doc.traefik.io/traefik/providers/http/) that polls an HTTP endpoint for configuration. Instead of managing configuration through file volumes (which have `fsnotify` reliability issues in Docker) or Docker labels (which require redeployment), the admin service exposes an HTTP endpoint that returns YAML configuration. Traefik polls this endpoint at a configurable interval.
+Traefik v3 supports an [HTTP provider](https://doc.traefik.io/traefik/providers/http/) that polls an HTTP endpoint for configuration. Instead of managing configuration through file volumes (which have `fsnotify` reliability issues in Docker) or Docker labels (which require redeployment), the controller exposes an HTTP endpoint that returns YAML configuration. Traefik polls this endpoint at a configurable interval.
 
 ```
 ┌─────────────┐  polls every 15s   ┌──────────────────┐
-│   Traefik   │───────────────────▶│  Admin Service    │
+│   Traefik   │───────────────────▶│  controller       │
 │   v3.6      │◀───────────────────│  /traefik/config  │
 │             │   returns YAML     │  (Traefik engine) │
 └─────────────┘                    └──────────────────┘
@@ -413,7 +413,7 @@ The current setup uses a file provider (`example-app/traefik/dynamic.yml` bind-m
 - No validation before applying changes
 - Editing YAML files directly is error-prone
 
-The REST provider that existed in Traefik v2 was removed in v3. The HTTP provider is the v3 replacement: Traefik polls an endpoint and applies the returned configuration. The admin service becomes the source of truth for dynamic configuration.
+The REST provider that existed in Traefik v2 was removed in v3. The HTTP provider is the v3 replacement: Traefik polls an endpoint and applies the returned configuration. The controller becomes the source of truth for dynamic configuration.
 
 ### 4.4 Engine: Apps
 
@@ -432,7 +432,7 @@ The most complex engine. Manages the lifecycle of application services running i
 This engine requires access to the Docker socket (`/var/run/docker.sock`) to interact with the Swarm API. It uses the [docker-api](https://github.com/upserve/docker-api) Ruby gem to communicate with the Docker Engine API.
 
 ```yaml
-# Admin service in example-app/docker-stack.yml (planned)
+# Controller service in example-app/docker-stack.yml (planned)
 admin:
   image: admin-service:latest
   volumes:
@@ -490,7 +490,7 @@ Voidable's Light DOM web components and Module Federation support enable each en
 
 ## 5. Hexagonal Architecture
 
-The admin microservice follows **hexagonal architecture** (also known as ports and adapters), ensuring that domain logic is decoupled from infrastructure concerns. This is particularly valuable for the admin service because it interfaces with multiple external systems (Docker, Traefik, Barman) that may change or be replaced.
+The HarbourMaster controller follows **hexagonal architecture** (also known as ports and adapters), ensuring that domain logic is decoupled from infrastructure concerns. This is particularly valuable for the controller because it interfaces with multiple external systems (Docker, Traefik, Barman) that may change or be replaced.
 
 ### 5.1 Principles
 
@@ -637,7 +637,7 @@ This layering means the majority of tests are fast unit tests against domain obj
 
 ### Docker Socket Access
 
-The Apps engine requires mounting the Docker socket (`/var/run/docker.sock`) into the admin service container. This grants the container full control over the Docker daemon, which is **equivalent to root access on the host**. Any process that can write to the Docker socket can:
+The Apps engine requires mounting the Docker socket (`/var/run/docker.sock`) into the controller container. This grants the container full control over the Docker daemon, which is **equivalent to root access on the host**. Any process that can write to the Docker socket can:
 
 - Start privileged containers
 - Mount any host filesystem path
@@ -648,16 +648,16 @@ The Apps engine requires mounting the Docker socket (`/var/run/docker.sock`) int
 
 | Mitigation                    | Description                                                                 |
 |-------------------------------|-----------------------------------------------------------------------------|
-| Manager-node constraint       | The admin service only runs on Swarm manager nodes (`node.role == manager`) |
+| Manager-node constraint       | The controller only runs on Swarm manager nodes (`node.role == manager`)    |
 | Intranet-only deployment      | The server is not exposed to the public internet                            |
-| IP allowlisting               | Admin service access restricted to specific internal IP ranges              |
+| IP allowlisting               | Controller access restricted to specific internal IP ranges                 |
 | Authentication required       | Rails session-based authentication; no anonymous access                     |
 | Read-only socket (partial)    | Where possible, mount the socket as read-only for read-only operations      |
-| Audit logging                 | All Docker API calls through the admin service are logged                   |
+| Audit logging                 | All Docker API calls through the controller are logged                      |
 
-### Admin Service Authentication
+### Controller Authentication
 
-The admin service uses Rails session-based authentication combined with IP allowlisting:
+The controller uses Rails session-based authentication combined with IP allowlisting:
 
 - Sessions are stored server-side (database-backed via Active Record)
 - IP allowlisting restricts access to known operator workstations/subnets
@@ -666,7 +666,7 @@ The admin service uses Rails session-based authentication combined with IP allow
 
 ### Authentication Architecture
 
-The admin service supports pluggable authentication via the hexagonal ports & adapters pattern:
+The controller supports pluggable authentication via the hexagonal ports & adapters pattern:
 
 **Port: AuthenticationPort**
 ```ruby
@@ -707,7 +707,7 @@ oidc:
 
 **Why Rails 8 built-in + OmniAuth over Devise/Rodauth:**
 - Devise is too heavy and coupled — it owns models, controllers, routes, and views, fighting hexagonal architecture
-- Rodauth adds unnecessary complexity (Roda DSL, separate DB user) for an admin service
+- Rodauth adds unnecessary complexity (Roda DSL, separate DB user) for a controller
 - Rails 8 built-in auth is lightweight, framework-native, and you own the code
 - OmniAuth's strategy pattern maps directly to the adapter pattern
 
@@ -716,16 +716,16 @@ oidc:
 The HTTP provider approach is more secure than shared volume mounts:
 
 - **No shared filesystem** — Traefik reads configuration via HTTP, not from a volume that could be tampered with by other containers
-- **Unidirectional** — Traefik pulls configuration; the admin service cannot push arbitrary commands to Traefik
-- **Validatable** — the admin service validates configuration before serving it; invalid configs are rejected before Traefik sees them
+- **Unidirectional** — Traefik pulls configuration; the controller cannot push arbitrary commands to Traefik
+- **Validatable** — the controller validates configuration before serving it; invalid configs are rejected before Traefik sees them
 - **Network-scoped** — the HTTP endpoint is only reachable from the Docker overlay network, not from outside the Swarm
 
 ### Credential Isolation
 
 - The Rails master key is a Docker Swarm secret, never stored in environment variables or files on disk (except in the Swarm's encrypted Raft store)
 - The PostgreSQL password is in a `.env` file on the host with restricted permissions, not committed to version control
-- The admin service has its own separate master key and credentials file
-- Docker socket access is confined to the admin service only; the main application containers never mount the socket
+- The controller has its own separate master key and credentials file
+- Docker socket access is confined to the controller only; the main application containers never mount the socket
 
 ---
 
@@ -746,7 +746,7 @@ The HTTP provider approach is more secure than shared volume mounts:
 | CI/CD              | GitHub Actions               | —        | Automated testing and image builds               |
 | Container Registry | GHCR                         | —        | Docker image storage and distribution            |
 | Authentication     | Rails 8 built-in + OmniAuth    | —      | Local auth + SAML/OIDC SSO                       |
-| Testing            | RSpec 8.0 + Capybara + Cuprite | —      | Admin microservice testing                       |
+| Testing            | RSpec 8.0 + Capybara + Cuprite | —      | Controller testing                               |
 | HTTP Client        | Faraday 2.14                 | —        | API calls to Docker/Traefik                      |
 | Domain Types       | dry-struct, dry-monads, dry-types | —   | Hexagonal domain objects                         |
 | UI Components      | Voidable 0.1 (voidable-hotwire gem + @voidable/ui-hotwire) | — | Lit 3 web component library |
@@ -761,7 +761,7 @@ The HTTP provider approach is more secure than shared volume mounts:
 
 ### UI Layer: Voidable
 
-The admin microservice uses [Voidable](https://github.com/VoidableUI/Voidable) for all user interface components.
+The HarbourMaster controller uses [Voidable](https://github.com/VoidableUI/Voidable) for all user interface components.
 
 **What it is:** A framework-agnostic web component library built on Lit 3 using Light DOM (no Shadow DOM). Ships 43 components with a strict theme-separation architecture.
 
@@ -799,7 +799,7 @@ Voidable components work with Turbo Frames and Turbo Streams for real-time updat
 
 ## 9. Gem Dependencies
 
-Document the chosen gems for the admin microservice, organized by purpose.
+Document the chosen gems for the HarbourMaster controller, organized by purpose.
 
 ### HTTP & API
 
@@ -849,7 +849,7 @@ Document the chosen gems for the admin microservice, organized by purpose.
 
 - No gem needed — Ruby's built-in YAML.dump / ERB templates sufficient for generating Traefik dynamic config.
 
-> **Note:** The main Rails app (docker-deployment) uses Minitest (Rails default). The admin microservice uses RSpec for dry-rb ecosystem alignment. They are separate codebases.
+> **Note:** The main Rails app (docker-deployment) uses Minitest (Rails default). The HarbourMaster controller uses RSpec for dry-rb ecosystem alignment. They are separate codebases.
 
 ---
 
@@ -1001,7 +1001,7 @@ The Swarm stack defines two overlay networks:
 - Service-to-service communication only
 - PostgreSQL is attached only to this network and is not reachable from outside the Swarm
 - The `internal: true` flag prevents any container on this network from reaching external networks
-- Web, API, worker, and admin services all connect here to reach the database
+- Web, API, worker, and controller services all connect here to reach the database
 
 ### Port Exposure
 
@@ -1032,9 +1032,9 @@ Docker Swarm provides internal DNS resolution for service names. Within the over
 
 The `DATABASE_URL` uses the service name `db` as the hostname: `postgres://docker_deployment:PASSWORD@db:5432/docker_deployment_production`.
 
-### Admin Service Network Placement
+### Controller Network Placement
 
-The planned admin service connects to both networks:
+The planned controller connects to both networks:
 
 - **`traefik_public`** — so Traefik can route operator requests to it
 - **`internal`** — so it can reach PostgreSQL for health monitoring and manage other services

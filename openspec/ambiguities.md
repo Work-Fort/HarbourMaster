@@ -1,6 +1,12 @@
 # Ambiguity Report
 
-Decisions surfaced while writing `openspec/specs/cli-bootstrap/spec.md`. The spec-writer made each call below; the project owner should confirm or override before implementation begins.
+Decisions surfaced while writing OpenSpec capability specs. The spec-writer made each call below; the project owner should confirm or override before implementation begins.
+
+---
+
+# Milestone 1: CLI Bootstrap
+
+Decisions surfaced while writing `openspec/specs/cli-bootstrap/spec.md`.
 
 ## Stack-file `${VAR}` interpolation responsibility
 
@@ -59,3 +65,73 @@ Decisions surfaced while writing `openspec/specs/cli-bootstrap/spec.md`. The spe
 **Decision made:** REQ-19's scenario notes `--log-format=json` exists; the spec implies the default is human-readable text on stdout with structured JSON only when the flag is set. This is consistent with operator-friendly defaults.
 **Alternative interpretation:** Always emit JSON to stderr (more parseable, less friendly).
 **Impact if wrong:** Operators reading bootstrap output get JSON they did not ask for; or CI parsers fail because they expected JSON.
+
+---
+
+# Milestone 2: Authentication
+
+Decisions surfaced while writing `openspec/specs/authentication/spec.md`.
+
+## SSO user local login prevention — adapter vs model responsibility
+
+**Source says:** ROADMAP says "SSO users cannot log in via password form" and ADMIN_SERVICE_PLAN shows the `LocalAuthAdapter` simply checking `user&.authenticate(password)` without an SSO guard.
+**Ambiguity:** Should the SSO-user guard live in the adapter (return nil for SSO users) or in the model (override `authenticate` to return false for SSO users)?
+**Decision made:** REQ-13 places the guard in `LocalAuthAdapter#authenticate` — it returns nil when the found user has `sso_user? == true`. This keeps the model a simple persistence layer (hexagonal principle) and the policy decision in the adapter.
+**Alternative interpretation:** Override `authenticate` in the model to return `false` when `provider` is present.
+**Impact if wrong:** If placed in the model, the guard might be bypassed by code that calls `has_secure_password`'s `authenticate` method directly on the instance.
+
+## Login rate limiter storage backend
+
+**Source says:** ADMIN_SERVICE_PLAN section 8.10 uses `Rails.cache.increment` for rate limiting. The project scaffolding skips Solid Cache (`--skip-solid`).
+**Ambiguity:** Without Solid Cache, what backs `Rails.cache`? The spec uses `Rails.cache.increment` which requires an atomic increment operation. Rails' default `:file_store` does not support atomic increments; `:memory_store` supports it but is per-process (not shared across replicas).
+**Decision made:** REQ-59 and REQ-60 use `Rails.cache` without specifying the store, since the admin service runs a single replica (REQ-85). `:memory_store` is sufficient for single-process rate limiting. The implementation should configure `config.cache_store = :memory_store` in production for this purpose.
+**Alternative interpretation:** Use database-backed counters in the `admin_users` table or a dedicated `login_attempts` table for persistence across restarts.
+**Impact if wrong:** Rate limit counters reset on every deploy (containers recreated). Acceptable for an intranet admin tool with a single replica, but would be insufficient if replicas increase.
+
+## Barman in M2 Dockerfile — include or defer?
+
+**Source says:** ROADMAP line 120 says the Admin Dockerfile includes `postgresql-client-17` and is multi-stage. ADMIN_SERVICE_PLAN section 7.1 shows the Dockerfile installing `barman` and `barman-cli`. However, the Postgres engine (Barman integration) ships in a later milestone.
+**Ambiguity:** Should M2's Dockerfile include Barman packages (anticipating future milestones) or only what M2 needs?
+**Decision made:** REQ-75 specifies that M2's Dockerfile installs only `postgresql-client-17`, `libpq-dev`, and `curl`. Barman packages are deferred to the milestone that delivers the Postgres engine. This keeps the M2 image smaller and avoids shipping untested dependencies.
+**Alternative interpretation:** Include Barman now to avoid a Dockerfile change later.
+**Impact if wrong:** An additional Docker image rebuild is required when the Postgres engine milestone ships. This is low-cost and aligns with YAGNI.
+
+## omniauth-rails_csrf_protection gem inclusion
+
+**Source says:** Neither the ROADMAP nor ADMIN_SERVICE_PLAN explicitly mentions CSRF protection for OmniAuth. However, OmniAuth 2.x requires POST for initiating auth flows (CVE-2015-9284 mitigation), and Rails needs `omniauth-rails_csrf_protection` to make this work with Rails' built-in CSRF protection.
+**Ambiguity:** Is this gem assumed or must it be explicitly specified?
+**Decision made:** The spec's Architecture Constraints section lists `omniauth-rails_csrf_protection` (~> 1.0) as a required gem. Without it, OmniAuth POST routes will be rejected by Rails' CSRF middleware.
+**Alternative interpretation:** Handle CSRF manually by skipping verification on OmniAuth routes.
+**Impact if wrong:** OmniAuth POST initiations fail with `ActionController::InvalidAuthenticityToken` in production.
+
+## Session store — cookie vs database-backed
+
+**Source says:** ARCHITECTURE.md section 6 says "Sessions are stored server-side (database-backed via Active Record)" but ADMIN_SERVICE_PLAN does not explicitly configure a session store.
+**Ambiguity:** Should the spec mandate Active Record session store, or leave it as a cookie store (Rails default)?
+**Decision made:** The Security Constraints section requires database-backed sessions (Active Record session store) so sessions can be invalidated server-side. This matches ARCHITECTURE.md's security section.
+**Alternative interpretation:** Use Rails default cookie store (encrypted, tamper-proof, but not revocable server-side).
+**Impact if wrong:** Cookie-store sessions cannot be remotely invalidated — a compromised session cookie remains valid until expiry.
+
+## AUTH_STRATEGY env var in docker-stack.yml
+
+**Source says:** ROADMAP says "AUTH_STRATEGY env var selects adapter" and ADMIN_SERVICE_PLAN section 10.1 shows admin service environment but does not include AUTH_STRATEGY.
+**Ambiguity:** Should the docker-stack.yml include AUTH_STRATEGY as a configurable environment variable?
+**Decision made:** REQ-80 includes `AUTH_STRATEGY=${AUTH_STRATEGY:-local}` in the admin service environment, defaulting to `local` if unset. This allows operators to configure SSO by setting the variable in their `.env` file without modifying the stack file.
+**Alternative interpretation:** Omit from docker-stack.yml; operators must set it via a custom override.
+**Impact if wrong:** If omitted, the default works (local auth), but switching to SSO requires stack file modification rather than simple env var configuration.
+
+## Login view behavior when AUTH_STRATEGY is SSO
+
+**Source says:** ROADMAP says "Login view... adapts to show SSO buttons when SSO is configured." ADMIN_SERVICE_PLAN section 8.8 shows the `create` action redirecting to OmniAuth when `adapter.sso?` is true.
+**Ambiguity:** For SSO mode, should the login page show ONLY an SSO button, or should it show both email/password fields AND an SSO button (hybrid)?
+**Decision made:** REQ-69 specifies that when SSO is configured, the login view shows an SSO button that submits the form to trigger the redirect. REQ-70 specifies that local mode shows only email/password fields without an SSO button. The SSO-mode login page does NOT show email/password fields — it only shows the SSO button, since local login is disabled when SSO is active.
+**Alternative interpretation:** Show both (hybrid mode allowing either local or SSO login on the same page).
+**Impact if wrong:** If hybrid mode is desired, admins cannot fall back to local auth when the IdP is down. However, the architecture explicitly selects one strategy via env var, making hybrid mode architecturally inconsistent.
+
+## AdminUser email update on subsequent SSO logins
+
+**Source says:** ADMIN_SERVICE_PLAN shows `find_or_create_by!(provider: "saml", uid: auth_hash.uid)` with email set only in the creation block.
+**Ambiguity:** If an SSO user's email changes in the IdP, should subsequent logins update the stored email?
+**Decision made:** ~~Email not updated on subsequent logins.~~ **OVERRIDDEN by project owner:** The uid is the stable identifier independent of the email. Emails change (name changes, domain migrations). The spec (REQ-18, REQ-23) now mandates that email is updated from `auth_hash.info.email` on every login to reflect IdP changes.
+**Alternative interpretation:** Only set email on first provisioning.
+**Impact if wrong:** Stale emails in the admin user list confuse operators; audit logs reference outdated addresses.

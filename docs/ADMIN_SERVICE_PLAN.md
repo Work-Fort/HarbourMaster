@@ -1,6 +1,6 @@
-# Admin Microservice Implementation Plan
+# HarbourMaster Controller Implementation Plan
 
-A comprehensive implementation plan for the HarbourMaster microservice: a Rails application with three mountable engines (Postgres, Traefik, Apps) following hexagonal architecture. The service manages Docker Swarm infrastructure through a unified dashboard with live updates via Hotwire.
+A comprehensive implementation plan for the HarbourMaster controller: a Rails application with three mountable engines (Postgres, Traefik, Apps) following hexagonal architecture. The controller manages Docker Swarm infrastructure through a unified dashboard with live updates via Hotwire.
 
 ---
 
@@ -25,15 +25,14 @@ A comprehensive implementation plan for the HarbourMaster microservice: a Rails 
 
 ## 1. Project Scaffolding
 
-The admin microservice lives at `/home/kazw/Work/harbour-master`, a sibling directory to the main `docker-deployment` project. It is a separate Git repository with its own Gemfile, credentials, and deployment lifecycle.
+The HarbourMaster controller lives in `controller/` alongside the Go CLI (`cli/`), engines (`engines/`), and example app (`example-app/`). All components share the same Git repository.
 
 ### 1.1 Rails New
 
 Generate a lean Rails application, skipping components that are not needed:
 
 ```bash
-cd /home/kazw/Work
-rails new harbour-master \
+rails new . \
   --skip-test \
   --skip-action-mailbox \
   --skip-action-text \
@@ -48,11 +47,11 @@ Flag rationale:
 | Flag                     | Reason                                                        |
 |--------------------------|---------------------------------------------------------------|
 | `--skip-test`            | RSpec replaces Minitest (see section 11)                      |
-| `--skip-action-mailbox`  | No email processing in an admin tool                          |
+| `--skip-action-mailbox`  | No email processing in a controller tool                      |
 | `--skip-action-text`     | No rich text editing                                          |
 | `--skip-active-storage`  | No file uploads                                               |
 | `--skip-kamal`           | Deployed via Docker Swarm stack, not Kamal                    |
-| `--skip-solid`           | No Solid Queue/Cache/Cable — this is a lightweight admin tool |
+| `--skip-solid`           | No Solid Queue/Cache/Cable — this is a lightweight controller |
 | `--database=postgresql`  | Matches the existing infrastructure                           |
 
 ### 1.2 Ruby Version
@@ -60,7 +59,7 @@ Flag rationale:
 Pin Ruby 4.0.3 via mise:
 
 ```bash
-cd /home/kazw/Work/harbour-master
+cd .
 mise use ruby@4.0.3
 ```
 
@@ -123,7 +122,7 @@ gem "omniauth_openid_connect", "~> 0.8"
 ### 1.5 Git Init
 
 ```bash
-cd /home/kazw/Work/harbour-master
+cd .
 git init
 git add .
 git commit -m "Initial Rails scaffold"
@@ -138,7 +137,7 @@ Three mountable Rails engines encapsulate the three infrastructure domains. Each
 ### 2.1 Generate Engines
 
 ```bash
-cd /home/kazw/Work/harbour-master
+cd .
 
 rails plugin new engines/harbour_master-postgres \
   --mountable --skip-test --full
@@ -746,11 +745,11 @@ The `AuthenticationPort` lives in the host app (not in an engine) because authen
 
 ### 5.1 How It Works
 
-Traefik v3's [HTTP provider](https://doc.traefik.io/traefik/providers/http/) polls an HTTP endpoint for dynamic configuration. The admin service exposes `GET /traefik/provider` which returns `application/x-yaml`. This replaces the current file provider (`traefik/dynamic.yml`).
+Traefik v3's [HTTP provider](https://doc.traefik.io/traefik/providers/http/) polls an HTTP endpoint for dynamic configuration. The controller exposes `GET /traefik/provider` which returns `application/x-yaml`. This replaces the current file provider (`traefik/dynamic.yml`).
 
 ```
 ┌─────────────┐  polls every 15s   ┌──────────────────┐
-│   Traefik   │───────────────────▶│  Admin Service    │
+│   Traefik   │───────────────────▶│  controller       │
 │   v3.6      │◀───────────────────│  GET /traefik/    │
 │             │   application/     │     provider      │
 │             │   x-yaml           │                   │
@@ -768,7 +767,7 @@ providers:
     network: docker-deployment_traefik_public
     watch: true
   http:
-    endpoint: "http://admin:3000/traefik/provider"
+    endpoint: "http://controller:3000/traefik/provider"
     pollInterval: "15s"
     pollTimeout: "5s"
 ```
@@ -821,7 +820,7 @@ The provider endpoint skips session authentication. It is an internal-only endpo
 
 ### 5.5 Configuration Versioning
 
-Every configuration change is persisted with a version number, timestamp, and the admin user who made the change. This enables:
+Every configuration change is persisted with a version number, timestamp, and the operator who made the change. This enables:
 
 - **Audit trail** — who changed what and when
 - **Rollback** — revert to any previous configuration version
@@ -852,10 +851,10 @@ end
 
 ### 6.1 Socket Mount
 
-The admin service mounts the Docker socket with read-write access. Read-write is required because the Apps engine needs to scale services and trigger deployments.
+The controller mounts the Docker socket with read-write access. Read-write is required because the Apps engine needs to scale services and trigger deployments.
 
 ```yaml
-# In docker-stack.yml (admin service)
+# In docker-stack.yml (controller service)
 volumes:
   - /var/run/docker.sock:/var/run/docker.sock
 ```
@@ -930,10 +929,10 @@ All Docker API calls are audit-logged. Every action through the adapter records:
 
 ### 7.1 Dockerfile Installation
 
-Barman and its CLI tools are installed via apt in the admin service Dockerfile:
+Barman and its CLI tools are installed via apt in the controller Dockerfile:
 
 ```dockerfile
-# Dockerfile (admin service)
+# controller Dockerfile
 FROM ruby:4.0.3-slim AS base
 
 # Install system dependencies including Barman
@@ -1041,7 +1040,7 @@ retention_policy = RECOVERY WINDOW OF 14 DAYS
 minimum_redundancy = 1
 ```
 
-The admin service generates this file from settings stored in its own database, allowing operators to modify retention policies and connection parameters through the UI without editing config files.
+The controller generates this file from settings stored in its own database, allowing operators to modify retention policies and connection parameters through the UI without editing config files.
 
 ### 7.4 Direct pg Health Checks
 
@@ -1078,7 +1077,7 @@ end
 
 ## 8. Authentication
 
-The admin service supports pluggable authentication: local password auth via Rails 8's built-in authentication generator, and enterprise SSO via OmniAuth strategies. The active strategy is selected by a single environment variable.
+The controller supports pluggable authentication: local password auth via Rails 8's built-in authentication generator, and enterprise SSO via OmniAuth strategies. The active strategy is selected by a single environment variable.
 
 ### 8.1 Design Principles
 
@@ -1442,7 +1441,7 @@ This sets up:
 
 ### 9.2 Layout Structure
 
-The admin application uses a sidebar + top nav layout:
+The controller application uses a sidebar + top nav layout:
 
 ```erb
 <%# app/views/layouts/application.html.erb %>
@@ -1486,7 +1485,7 @@ The admin application uses a sidebar + top nav layout:
 
 ### 9.3 Key Components
 
-| Component          | Admin Use Case                                              |
+| Component          | Controller Use Case                                         |
 |--------------------|-------------------------------------------------------------|
 | `void-nav-bar`     | Top navigation with engine links                            |
 | `void-card`        | Dashboard status cards (service counts, backup status)      |
@@ -1582,7 +1581,7 @@ Other live update targets:
 
 ### 10.1 Integration with Existing Stack
 
-The admin service is added to the existing `docker-stack.yml` as a new service, not deployed as a separate stack. This allows it to share overlay networks and access the same PostgreSQL instance.
+The controller service is added to the existing `docker-stack.yml` as a new service, not deployed as a separate stack. This allows it to share overlay networks and access the same PostgreSQL instance.
 
 ```yaml
 # Addition to docker-stack.yml
@@ -1626,11 +1625,11 @@ The admin service is added to the existing `docker-stack.yml` as a new service, 
 
 ### 10.2 Key Deployment Decisions
 
-**Single replica** — The admin service runs one replica. It manages infrastructure state and connects to the Docker socket, which is node-local. Multiple replicas would create split-brain issues with socket-based operations.
+**Single replica** — The controller runs one replica. It manages infrastructure state and connects to the Docker socket, which is node-local. Multiple replicas would create split-brain issues with socket-based operations.
 
 **Manager node constraint** — `node.role == manager` is mandatory because only manager nodes can execute Swarm management API calls. On a single-node Swarm this constraint is always satisfied.
 
-**Separate database** — The admin service uses its own database (`harbour_master_production`) rather than sharing the application database. This requires an init script on the PostgreSQL container:
+**Separate database** — The controller uses its own database (`harbour_master_production`) rather than sharing the application database. This requires an init script on the PostgreSQL container:
 
 ```sql
 -- scripts/init-admin-db.sql
@@ -1651,7 +1650,7 @@ volumes:
 ### 10.3 New Docker Secret
 
 ```bash
-# Generate and store the admin master key
+# Generate and store the controller master key
 rails secret | head -c 64 | docker secret create admin_master_key -
 ```
 
@@ -1689,9 +1688,9 @@ sudo chown 1000:1000 /srv/barman  # Match the rails user UID in the container
 
 ### 10.5 Traefik Labels
 
-The admin service is routed via a subdomain (`admin.APP_DOMAIN`). No Thruster — this is an internal tool, so Puma listens directly on port 3000. Traefik handles SSL termination.
+The controller is routed via a subdomain (`admin.APP_DOMAIN`). No Thruster — this is an internal tool, so Puma listens directly on port 3000. Traefik handles SSL termination.
 
-### 10.6 Admin Dockerfile
+### 10.6 Controller Dockerfile
 
 ```dockerfile
 # Dockerfile for harbour-master
@@ -2132,18 +2131,18 @@ Development is organized into six phases. Each phase delivers a working incremen
 
 | Step | Task                                    | Details                                                    |
 |------|-----------------------------------------|------------------------------------------------------------|
-| 5.1  | Write admin Dockerfile                  | Multi-stage build with Barman, pg_client                    |
-| 5.2  | Update docker-stack.yml                 | Add admin service with socket mount, constraints            |
+| 5.1  | Write controller Dockerfile             | Multi-stage build with Barman, pg_client                    |
+| 5.2  | Update docker-stack.yml                 | Add controller service with socket mount, constraints       |
 | 5.3  | Create DB init script                   | `scripts/init-admin-db.sql` for separate database           |
-| 5.4  | Create admin_master_key secret          | Docker secret for admin credentials                         |
+| 5.4  | Create admin_master_key secret          | Docker secret for controller credentials                    |
 | 5.5  | Create /srv/barman host directory       | Barman data volume                                          |
 | 5.6  | Configure Traefik HTTP provider         | Update traefik.yml to add HTTP provider endpoint            |
-| 5.7  | Add Traefik labels for admin subdomain  | Route admin.APP_DOMAIN to admin service                     |
-| 5.8  | Write admin docker-entrypoint           | Read secret, wait for DB, run db:prepare                    |
+| 5.7  | Add Traefik labels for admin subdomain  | Route admin.APP_DOMAIN to controller service                |
+| 5.8  | Write controller docker-entrypoint      | Read secret, wait for DB, run db:prepare                    |
 | 5.9  | Run full system test suite              | Capybara + Cuprite against deployed stack                   |
-| 5.10 | Write deployment documentation          | Update DEPLOYMENT.md with admin service sections            |
+| 5.10 | Write deployment documentation          | Update DEPLOYMENT.md with controller sections               |
 
-**Deliverable:** Admin service running in production alongside the main application.
+**Deliverable:** Controller running in production alongside the main application.
 
 ### Phase 6: Publish
 
@@ -2164,7 +2163,7 @@ Development is organized into six phases. Each phase delivers a working incremen
 
 ## Appendix A: File Tree
 
-Complete file tree for `/home/kazw/Work/harbour-master/`:
+Complete file tree for the controller (at repository root):
 
 ```
 harbour-master/
@@ -2437,16 +2436,16 @@ harbour-master/
 
 | Decision                | Choice                                | Rationale                                                                                                |
 |-------------------------|---------------------------------------|----------------------------------------------------------------------------------------------------------|
-| **Project location**    | `/home/kazw/Work/harbour-master`         | Sibling to docker-deployment, separate Git repo. Independent deploy cycle, no coupling to app codebase.   |
+| **Project location**    | `controller/` (alongside `cli/`, `engines/`, `example-app/`) | Single repo for all HarbourMaster components. Shared Git history and deployment lifecycle. |
 | **Test framework**      | RSpec 8.0                             | dry-rb ecosystem alignment (shared_examples, custom matchers for ports). Main app uses Minitest; separate codebases, separate choices. |
 | **Capybara driver**     | Cuprite                               | Chrome DevTools Protocol — faster than Selenium, no browser driver binaries to manage.                    |
 | **Engine isolation**    | Combustion                            | Tests each engine in isolation with a minimal Rails app. Catches missing dependencies early.               |
 | **Barman integration**  | Open3.capture3 CLI wrapper            | No maintained Barman gem exists (rbarman abandoned 2017). CLI wrapper is thin, testable via stubbed Open3. |
 | **Docker API**          | docker-api gem + Faraday Unix socket  | docker-api for standard operations. Faraday for Swarm-specific streaming (service logs, task events).     |
 | **Traefik config**      | HTTP provider (replaces file provider)| Eliminates fsnotify reliability issues in Docker volumes. Adds validation, audit trail, and rollback.     |
-| **Authentication**      | Rails 8 built-in + OmniAuth           | Hexagonal fit — OmniAuth's strategy pattern maps to adapters. Devise too heavy, Rodauth too complex for admin service. |
+| **Authentication**      | Rails 8 built-in + OmniAuth           | Hexagonal fit — OmniAuth's strategy pattern maps to adapters. Devise too heavy, Rodauth too complex for a controller. |
 | **Database**            | Separate DB (harbour_master_production)  | Clean separation from app data. Init script on first boot. Own migration history.                         |
 | **UI framework**        | Voidable (voidable-hotwire gem)       | Framework-agnostic Lit 3 web components. Light DOM, no Shadow DOM. Turbo Stream compatible.               |
 | **Asset pipeline**      | Importmap (Rails default)             | No Node.js build step. voidable-hotwire auto-pins. Appropriate for admin tool with minimal custom JS.     |
 | **Deployment**          | Same docker-stack.yml, not separate   | Shares overlay networks and DB service. Single `docker stack deploy` manages everything.                   |
-| **Admin HTTP port**     | Puma on 3000 (no Thruster)            | Internal tool does not need Thruster's asset serving or HTTP/2. Traefik handles SSL.                       |
+| **Controller HTTP port** | Puma on 3000 (no Thruster)           | Internal tool does not need Thruster's asset serving or HTTP/2. Traefik handles SSL.                       |
