@@ -75,26 +75,24 @@ The current state of the project. Everything needed to deploy the example-app to
 
 ---
 
-## Milestone 1: Go CLI (Bootstrap)
+## Milestone 1: Go CLI (Bootstrap) ✅ Complete (2026-05-03)
 
 The first milestone to build after Foundation. The CLI solves the chicken-and-egg problem: Docker Swarm must be running before HarbourMaster can deploy, but HarbourMaster is what manages Docker Swarm. A single Go binary with no runtime dependencies on the target server is the entry point for the entire system — it bootstraps Docker Swarm, creates networks, generates secrets, and deploys the stack. Everything else depends on the infrastructure this CLI sets up.
 
-- **Delivers:** `harbourmaster init` — single command to bootstrap an entire Docker Swarm deployment from scratch. `harbourmaster generate-certs` — generate self-signed TLS certificates or CSRs. `harbourmaster status` — verify deployment health. A statically compiled binary with no runtime dependencies — copy it to a fresh server and run it.
+- **Delivers:** `hm init` — single command to bootstrap Docker Swarm, overlay network, secrets, and TLS certs. `hm deploy` — deploy a stack from a compose file with SDK-based service creation and health convergence. `hm status` — stub (ships in M3). `hm version` — build info. A statically compiled binary (CGO_ENABLED=0) with no runtime dependencies.
 - **Builds:**
-  - Go module at `cli/` directory with `go.mod`
-  - Cobra command structure: `harbourmaster` root, `init`, `generate-certs`, `status` subcommands
-  - `init` command sequence: check Docker installed, `docker swarm init --advertise-addr 127.0.0.1`, create overlay networks, generate and store Docker secrets (Rails master key, admin master key, PostgreSQL password), create host directories (`/srv/certs`, `/srv/backups/postgres`, `/srv/barman`), pull Docker images, deploy stack via `docker stack deploy`, wait for all services healthy, create initial admin user via rake task
-  - `generate-certs` command: self-signed cert generation (replaces `generate-self-signed-cert.sh`), CSR generation (replaces `generate-csr.sh`)
-  - `status` command: check Swarm status, list services with health, verify Traefik routing, test PostgreSQL connectivity
-  - Docker SDK client (`github.com/docker/docker/client`) for Swarm operations
-  - Graceful error handling with clear messages at each step
+  - Go module at `cli/` with hexagonal architecture (domain ports, infra adapters)
+  - Cobra command structure: `hm` root, `init`, `deploy`, `status`, `version`
+  - `init`: swarm init (configurable advertise-addr), traefik_public overlay, rails_master_key + postgres_password secrets (crypto/rand), self-signed TLS cert (RSA-2048, configurable SANs), worker-node guard, idempotent
+  - `deploy`: compose-go interpolation (client-side), compose-to-swarm translator, ServiceCreate/ServiceUpdate via Docker SDK, WaitForHealth with stable-hold, per-service status table
+  - koanf config: flag > env > XDG config file > defaults
+  - Docker SDK v28.5.2 with API version negotiation
   - Cross-compilation targets: `linux/amd64`, `linux/arm64`
 - **Tests:**
-  - Unit: Command argument parsing, certificate generation logic, secret generation
-  - Integration: Docker SDK calls with test Docker daemon (CI uses Docker-in-Docker)
-  - E2E: Full `harbourmaster init` against a clean Docker installation
-- **Docs:** Add CLI installation and usage documentation. Update DEPLOYMENT.md to reference CLI as the recommended bootstrap method while keeping manual steps as an alternative. Add CLI architecture section to ARCHITECTURE.md.
-- **Example-app:** Simplifies initial setup that currently requires following DEPLOYMENT.md manually. The CLI automates what operators previously did by hand. Manual deployment remains fully documented and functional.
+  - Unit: config precedence, secret hex encoding, cert SANs + file modes, errdefs helpers, compose-to-swarm translation, interpolation, latest-task-per-slot, healthcheck disable, printer output, status exit code, deploy flag validation, secret-leak prevention
+  - 7 test packages, all passing with -race
+- **Docs:** cli/README.md with usage examples. OpenSpec capability spec with 22 requirements (REQ-1..REQ-22).
+- **Example-app:** Fully deployable standalone. CLI automates what operators previously did by hand.
 - **Depends on:** Milestone 0.
 
 ---

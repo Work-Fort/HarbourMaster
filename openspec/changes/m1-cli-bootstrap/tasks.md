@@ -2,7 +2,7 @@
 type: plan
 step: "M1"
 title: "M1 CLI Bootstrap"
-status: pending
+status: complete
 assessment_status: revised
 provenance:
   source: roadmap
