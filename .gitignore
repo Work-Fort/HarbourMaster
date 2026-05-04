@@ -35,7 +35,7 @@
 /example-app/config/credentials/*.key
 
 # Ignore self-signed dev certs.
-/certs/*.pem
+/example-app/certs/*.pem
 
 /example-app/app/assets/builds/*
 !/example-app/app/assets/builds/.keep

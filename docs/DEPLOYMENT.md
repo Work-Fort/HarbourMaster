@@ -214,7 +214,7 @@ docker secret ls
 
 ### 3.5 Set environment variables
 
-Create a `.env` file in the same directory as `docker-stack.yml` on the server. Docker Swarm reads this file when deploying the stack.
+Create a `.env` file in the same directory as `example-app/docker-stack.yml` on the server. Docker Swarm reads this file when deploying the stack.
 
 ```bash
 cat > .env <<'EOF'
@@ -229,7 +229,7 @@ Generate a strong password:
 openssl rand -base64 32
 ```
 
-`docker-stack.yml` uses these variables for:
+`example-app/docker-stack.yml` uses these variables for:
 - `POSTGRES_PASSWORD` — PostgreSQL superuser password and the `DATABASE_URL` connection string passed to the Rails app
 - `APP_DOMAIN` — Traefik routing rule (`Host(\`${APP_DOMAIN}\`)`) and the TLS SNI match
 
@@ -239,15 +239,15 @@ openssl rand -base64 32
 
 ## 4. SSL Certificate Setup
 
-Traefik reads TLS certificates from the `/certs` volume, which is bind-mounted from `/srv/certs` on the host. The dynamic configuration in `traefik/dynamic.yml` tells Traefik to watch for changes — when you replace the files, Traefik reloads them automatically without a restart.
+Traefik reads TLS certificates from the `/certs` volume, which is bind-mounted from `/srv/certs` on the host. The dynamic configuration in `example-app/traefik/dynamic.yml` tells Traefik to watch for changes — when you replace the files, Traefik reloads them automatically without a restart.
 
 ### 4.1 Production certificates (CA-signed)
 
-Use `scripts/generate-csr.sh` to generate a private key and Certificate Signing Request, then submit the CSR to your Certificate Authority.
+Use `example-app/scripts/generate-csr.sh` to generate a private key and Certificate Signing Request, then submit the CSR to your Certificate Authority.
 
 ```bash
-# Usage: scripts/generate-csr.sh <domain> [output_dir]
-sudo bash scripts/generate-csr.sh app.example.com /srv/certs
+# Usage: example-app/scripts/generate-csr.sh <domain> [output_dir]
+sudo bash example-app/scripts/generate-csr.sh app.example.com /srv/certs
 ```
 
 This creates:
@@ -269,15 +269,15 @@ sudo cp /srv/certs/app.example.com.key /srv/certs/key.pem
 sudo chmod 600 /srv/certs/key.pem
 ```
 
-Traefik will detect the new files and reload within seconds (see `watch: true` in `traefik/dynamic.yml`).
+Traefik will detect the new files and reload within seconds (see `watch: true` in `example-app/traefik/dynamic.yml`).
 
 ### 4.2 Self-signed certificates (local testing)
 
 For testing a local Docker Swarm deployment where a real certificate is not available:
 
 ```bash
-# Usage: scripts/generate-self-signed-cert.sh <domain> [output_dir] [days]
-bash scripts/generate-self-signed-cert.sh app.example.com /tmp/certs 365
+# Usage: example-app/scripts/generate-self-signed-cert.sh <domain> [output_dir] [days]
+bash example-app/scripts/generate-self-signed-cert.sh app.example.com /tmp/certs 365
 ```
 
 This writes `cert.pem` and `key.pem` directly with the names Traefik expects. Copy them to the server:
@@ -330,7 +330,7 @@ docker tag ghcr.io/<owner>/docker-deployment:latest docker-deployment:latest
 
 ### 5.3 Ensure the `.env` file is present
 
-The file must be in the same directory as `docker-stack.yml`:
+The file must be in the same directory as `example-app/docker-stack.yml`:
 
 ```bash
 ls -la .env
@@ -340,10 +340,10 @@ cat .env  # confirm POSTGRES_PASSWORD and APP_DOMAIN are set
 ### 5.4 Deploy the stack
 
 ```bash
-docker stack deploy -c docker-stack.yml docker-deployment
+docker stack deploy -c example-app/docker-stack.yml docker-deployment
 ```
 
-Docker Swarm will create the overlay networks, volumes, and services declared in `docker-stack.yml`. On first run it will also pull any images not already present locally.
+Docker Swarm will create the overlay networks, volumes, and services declared in `example-app/docker-stack.yml`. On first run it will also pull any images not already present locally.
 
 ### 5.5 Verify services are running
 
@@ -449,7 +449,7 @@ docker secret rm rails_master_key
 cat config/master.key | docker secret create rails_master_key -
 
 # Redeploy to pick up the new secret
-docker stack deploy -c docker-stack.yml docker-deployment
+docker stack deploy -c example-app/docker-stack.yml docker-deployment
 ```
 
 ---
@@ -461,7 +461,7 @@ The backup script connects to the running PostgreSQL container via `docker exec`
 ### 7.1 Manual backup
 
 ```bash
-sudo bash scripts/backup-postgres.sh
+sudo bash example-app/scripts/backup-postgres.sh
 ```
 
 The script prints the output filename and size on completion:
@@ -491,7 +491,7 @@ sudo crontab -e
 Add this line (adjust the path to match where you cloned/copied the project):
 
 ```
-0 2 * * * /home/user/docker-deployment/scripts/backup-postgres.sh >> /var/log/postgres-backup.log 2>&1
+0 2 * * * /home/user/docker-deployment/example-app/scripts/backup-postgres.sh >> /var/log/postgres-backup.log 2>&1
 ```
 
 Verify the crontab is saved:
@@ -505,7 +505,7 @@ sudo crontab -l
 **Warning:** Restoring overwrites all current data. The restore script scales the `web` and `worker` services to zero replicas before restoring, then scales them back up when done.
 
 ```bash
-sudo bash scripts/restore-postgres.sh /srv/backups/postgres/backup_YYYYMMDD_HHMMSS.sql.gz
+sudo bash example-app/scripts/restore-postgres.sh /srv/backups/postgres/backup_YYYYMMDD_HHMMSS.sql.gz
 ```
 
 The script prompts for confirmation before proceeding:
@@ -525,12 +525,12 @@ ls -lh /srv/backups/postgres/backup_*.sql.gz
 Or run the script without arguments — it prints available backups and exits:
 
 ```bash
-sudo bash scripts/restore-postgres.sh
+sudo bash example-app/scripts/restore-postgres.sh
 ```
 
 ### 7.4 Backup storage
 
-Backups are stored in `/srv/backups/postgres/` on the host. This path is declared as a bind-mount volume in `docker-stack.yml`:
+Backups are stored in `/srv/backups/postgres/` on the host. This path is declared as a bind-mount volume in `example-app/docker-stack.yml`:
 
 ```yaml
 postgres_backups:
@@ -547,7 +547,7 @@ Consider periodically copying backups off-server (e.g. to S3 or another host) fo
 
 ## 8. SSL Certificate Updates
 
-Traefik watches `traefik/dynamic.yml` for changes (`watch: true` in `traefik/traefik.yml`). The dynamic config declares the certificate paths:
+Traefik watches `example-app/traefik/dynamic.yml` for changes (`watch: true` in `example-app/traefik/traefik.yml`). The dynamic config declares the certificate paths:
 
 ```yaml
 tls:
@@ -618,10 +618,10 @@ docker tag ghcr.io/<owner>/docker-deployment:latest docker-deployment:latest
 ### 9.2 Deploy the updated stack
 
 ```bash
-docker stack deploy -c docker-stack.yml docker-deployment
+docker stack deploy -c example-app/docker-stack.yml docker-deployment
 ```
 
-Docker Swarm performs a rolling update automatically. The `update_config` in `docker-stack.yml` is:
+Docker Swarm performs a rolling update automatically. The `update_config` in `example-app/docker-stack.yml` is:
 
 ```yaml
 update_config:
@@ -754,7 +754,7 @@ docker service inspect docker-deployment_web --pretty | grep -A20 Labels
 
 **Rate limiting (429 Too Many Requests) on API endpoints**
 
-The `api-ratelimit` middleware allows 30 requests/minute with a burst of 50, configured in `traefik/dynamic.yml`. This is applied to all routes including the main web router. If you are hitting the limit in testing, reduce the request rate or temporarily increase the `average` and `burst` values in `traefik/dynamic.yml` and redeploy.
+The `api-ratelimit` middleware allows 30 requests/minute with a burst of 50, configured in `example-app/traefik/dynamic.yml`. This is applied to all routes including the main web router. If you are hitting the limit in testing, reduce the request rate or temporarily increase the `average` and `burst` values in `example-app/traefik/dynamic.yml` and redeploy.
 
 **Database volume data after stack removal**
 
@@ -783,7 +783,7 @@ This section documents the non-obvious problems encountered during the initial s
 field not found, node: swarmMode
 ```
 
-**Solution:** Use the dedicated `providers.swarm` provider instead of `providers.docker` with `swarmMode`. In `traefik/traefik.yml`:
+**Solution:** Use the dedicated `providers.swarm` provider instead of `providers.docker` with `swarmMode`. In `example-app/traefik/traefik.yml`:
 
 ```yaml
 providers:

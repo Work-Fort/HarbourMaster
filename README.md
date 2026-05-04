@@ -4,8 +4,8 @@ A Docker Swarm deployment reference architecture with a **dummy Rails 8.1 applic
 
 ## Key Deliverables
 
-- **Infrastructure configuration** -- Docker Swarm stack (`docker-stack.yml`), Traefik reverse proxy setup, PostgreSQL service with persistent storage
-- **Deployment automation** -- scripts for backup/restore, CI/CD workflows (GitHub Actions for tests and image builds to GHCR)
+- **Infrastructure configuration** -- Docker Swarm stack (`example-app/docker-stack.yml`), Traefik reverse proxy setup (`example-app/traefik/`), PostgreSQL service with persistent storage
+- **Deployment automation** -- scripts for backup/restore (`example-app/scripts/`), CI/CD workflows (GitHub Actions for tests and image builds to GHCR)
 - **Comprehensive documentation** -- complete clone-to-deployed guide, server preparation, SSL management, secret management, backup/restore procedures (see `docs/`)
 - **Dummy app as reference implementation** -- a Rails 8.1.3 app (in `example-app/`) with sample API endpoints, a background job, a mailer, and a Stimulus controller that validates every layer of the infrastructure (Dockerfile, Swarm services, Traefik routing, Solid Queue workers, PostgreSQL, SSL, health checks) and demonstrates the canonical deployment patterns for HarbourMaster-managed applications
 

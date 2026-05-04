@@ -38,7 +38,8 @@ This document describes the full architecture of the Docker Deployment project: 
 - [8. UI Layer](#8-ui-layer)
 - [9. Gem Dependencies](#9-gem-dependencies)
 - [10. Packaging & Distribution](#10-packaging--distribution)
-- [11. Network Architecture](#11-network-architecture)
+- [11. CLI: HarbourMaster CLI (Go)](#11-cli-harbourmaster-cli-go)
+- [12. Network Architecture](#12-network-architecture)
 
 ---
 
@@ -84,7 +85,7 @@ The design prioritizes simplicity and operational clarity: one server, one Swarm
 
 The production environment is a single Ubuntu 24.04 bare-metal server. Docker Swarm provides container orchestration even in single-node mode, giving us:
 
-- **Service abstraction** — declarative service definitions in `docker-stack.yml`
+- **Service abstraction** — declarative service definitions in `example-app/docker-stack.yml`
 - **Rolling updates** — zero-downtime deploys with `start-first` ordering
 - **Secret management** — encrypted secrets mounted as files into containers
 - **Replica management** — desired replica counts are automatically maintained
@@ -121,7 +122,7 @@ The real production application will be the **HarbourMaster** admin microservice
 
 ### 2.3 Service Topology
 
-The Docker Swarm stack (`docker-stack.yml`) defines four services:
+The Docker Swarm stack (`example-app/docker-stack.yml`) defines four services:
 
 | Service    | Image                      | Replicas | Network(s)                  | Purpose                          |
 |------------|----------------------------|----------|-----------------------------|----------------------------------|
@@ -144,13 +145,13 @@ The `worker` entrypoint skips `db:prepare` and runs the Solid Queue process dire
 
 [Traefik v3.6](https://doc.traefik.io/traefik/) serves as the reverse proxy and ingress controller. It uses the dedicated `providers.swarm` provider (not `providers.docker` with `swarmMode`, which was removed in Traefik v3).
 
-**Static configuration** (`traefik/traefik.yml`):
+**Static configuration** (`example-app/traefik/traefik.yml`):
 - Two entrypoints: `web` (port 80, HTTP-to-HTTPS redirect) and `websecure` (port 443)
 - Swarm provider watches the Docker socket for label-based routing configuration
 - File provider watches `dynamic.yml` for TLS certificates and middleware definitions
 - Dashboard disabled in production
 
-**Dynamic configuration** (`traefik/dynamic.yml`):
+**Dynamic configuration** (`example-app/traefik/dynamic.yml`):
 - TLS certificate paths (`/certs/cert.pem` and `/certs/key.pem`, bind-mounted from `/srv/certs` on the host)
 - Rate limiting middleware: 30 requests/minute with a burst of 50, applied to API routes
 
@@ -186,16 +187,16 @@ Secrets follow a two-layer approach:
 
 2. **Rails encrypted credentials** — Application secrets (API keys, SMTP passwords, `secret_key_base`) are stored in `example-app/config/credentials.yml.enc`, which is committed to version control. The file can only be decrypted with the master key.
 
-The `POSTGRES_PASSWORD` is managed separately via the `.env` file (not committed to version control) and interpolated into `docker-stack.yml`.
+The `POSTGRES_PASSWORD` is managed separately via the `.env` file (not committed to version control) and interpolated into `example-app/docker-stack.yml`.
 
 ### 2.7 Backup Strategy
 
-The current backup strategy uses `pg_dumpall` piped through gzip, managed by `scripts/backup-postgres.sh`:
+The current backup strategy uses `pg_dumpall` piped through gzip, managed by `example-app/scripts/backup-postgres.sh`:
 
 - Backups are written to `/srv/backups/postgres/` on the host (bind-mounted as the `postgres_backups` volume)
 - A retention policy prunes backups older than 14 days (configurable via `RETENTION_DAYS`)
 - Automated nightly backups are configured via root's crontab
-- Restoration via `scripts/restore-postgres.sh` scales web and worker to zero replicas before restoring
+- Restoration via `example-app/scripts/restore-postgres.sh` scales web and worker to zero replicas before restoring
 
 This approach is functional but limited: it produces full logical dumps only, with no support for incremental backups or point-in-time recovery. The planned Barman integration (see [section 4.2](#42-engine-postgresbarman)) will address these limitations.
 
@@ -245,7 +246,7 @@ The monolith will be split into three process types, all sharing the same Docker
 A single Docker image serves all three process types, differentiated by the `PROCESS_TYPE` environment variable:
 
 ```yaml
-# docker-stack.yml (planned)
+# example-app/docker-stack.yml (planned)
 web:
   image: docker-deployment:latest
   environment:
@@ -405,7 +406,7 @@ Traefik v3 supports an [HTTP provider](https://doc.traefik.io/traefik/providers/
 
 **Why HTTP provider over file provider:**
 
-The current setup uses a file provider (`traefik/dynamic.yml` bind-mounted into the Traefik container). This works but has limitations:
+The current setup uses a file provider (`example-app/traefik/dynamic.yml` bind-mounted into the Traefik container). This works but has limitations:
 - File changes require `fsnotify` events, which can be unreliable in Docker volumes
 - No audit trail for configuration changes
 - No validation before applying changes
@@ -430,7 +431,7 @@ The most complex engine. Manages the lifecycle of application services running i
 This engine requires access to the Docker socket (`/var/run/docker.sock`) to interact with the Swarm API. It uses the [docker-api](https://github.com/upserve/docker-api) Ruby gem to communicate with the Docker Engine API.
 
 ```yaml
-# Admin service in docker-stack.yml (planned)
+# Admin service in example-app/docker-stack.yml (planned)
 admin:
   image: admin-service:latest
   volumes:
@@ -708,6 +709,7 @@ The HTTP provider approach is more secure than shared volume mounts:
 | Domain Types       | dry-struct, dry-monads, dry-types | —   | Hexagonal domain objects                         |
 | UI Components      | Voidable 0.1 (voidable-hotwire gem + @voidable/ui-hotwire) | — | Lit 3 web component library |
 | Queue Monitoring   | mission_control-jobs 1.1     | —        | Solid Queue dashboard                            |
+| CLI                | Go + Cobra                   | —        | Bootstrap and manage HarbourMaster deployments   |
 | Ruby Version       | Ruby (via mise)              | 4.0.3    | Application runtime                             |
 | OS                 | Ubuntu                       | 24.04    | Host operating system                            |
 
@@ -866,7 +868,52 @@ harbour_master-traefik/
 
 ---
 
-## 11. Network Architecture
+## 11. CLI: HarbourMaster CLI (Go)
+
+### CLI: HarbourMaster CLI (Go)
+
+A Go-based CLI tool for bootstrapping and interacting with HarbourMaster deployments.
+
+**Primary Use Case: Bootstrapping**
+The CLI handles the initial Docker Swarm setup that must happen before HarbourMaster itself can run:
+- Initialize Docker Swarm (`docker swarm init --advertise-addr 127.0.0.1`)
+- Create overlay networks
+- Generate Docker secrets (Rails master key, PostgreSQL password)
+- Generate self-signed TLS certificates for development
+- Generate CSRs for production certificate requests
+- Pull and deploy the HarbourMaster stack
+- Create the initial admin user
+- Verify the deployment is healthy
+
+**Why Go:**
+- Single static binary — no runtime dependencies on the target server
+- Cross-compile for Linux amd64/arm64 from any dev machine
+- Excellent Docker SDK (`github.com/docker/docker/client`)
+- Can shell out to `docker` CLI as fallback
+- Fast startup, low memory footprint
+
+**Interaction with HarbourMaster:**
+Once HarbourMaster is running, the CLI can also:
+- Communicate with HarbourMaster's API for common operations (scale, deploy, backup)
+- Provide a terminal-friendly interface for operators who prefer CLI over web UI
+- Run health checks and diagnostics
+- Manage TLS certificate rotation
+
+**Distribution:**
+- Published as GitHub releases (prebuilt binaries for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64)
+- Optional: Homebrew tap for macOS
+- The CLI lives in this repository under `cli/` (Go module)
+
+**Architecture:**
+The CLI follows a similar ports & adapters approach:
+- Commands (cobra) are inbound adapters
+- Docker SDK client is an outbound adapter
+- HarbourMaster API client (Faraday equivalent) is an outbound adapter
+- Core logic is in plain Go packages
+
+---
+
+## 12. Network Architecture
 
 ### Docker Networks
 
