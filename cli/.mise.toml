@@ -1,0 +1,21 @@
+[tools]
+go = "1.26.0"
+
+[env]
+CGO_ENABLED = "0"
+
+[tasks.build]
+description = "Build the hm CLI as a static binary"
+run = "go build -trimpath -ldflags='-s -w' -o bin/hm ./cmd/hm"
+
+[tasks.test]
+description = "Run unit tests"
+run = "go test -race ./..."
+
+[tasks.test-e2e]
+description = "Run E2E tests (requires Docker)"
+run = "go test -race -tags=e2e ./tests/e2e/..."
+
+[tasks.lint]
+description = "Run golangci-lint"
+run = "golangci-lint run"
