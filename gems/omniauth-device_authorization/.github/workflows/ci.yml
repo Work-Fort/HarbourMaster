@@ -1,0 +1,25 @@
+name: omniauth-device_authorization CI
+
+on:
+  push:
+    paths: ['gems/omniauth-device_authorization/**']
+  pull_request:
+    paths: ['gems/omniauth-device_authorization/**']
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.3', '3.4', '4.0']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+          working-directory: gems/omniauth-device_authorization
+      - name: Run tests
+        working-directory: gems/omniauth-device_authorization
+        run: bundle exec rspec
