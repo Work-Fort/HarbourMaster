@@ -1,0 +1,8 @@
+source "https://rubygems.org"
+
+gemspec
+
+group :development do
+  gem "combustion", "~> 1.5"
+  gem "rails", ">= 7.2"
+end
