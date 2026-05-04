@@ -27,6 +27,7 @@ This document describes the full architecture of the Docker Deployment project: 
   - [4.2 Engine: Postgres/Barman](#42-engine-postgresbarman)
   - [4.3 Engine: Traefik](#43-engine-traefik)
   - [4.4 Engine: Apps](#44-engine-apps)
+  - [4.5 Dashboard Architecture: Engine-Contributed Widgets](#45-dashboard-architecture-engine-contributed-widgets)
 - [5. Hexagonal Architecture](#5-hexagonal-architecture)
   - [5.1 Principles](#51-principles)
   - [5.2 Ports (Interfaces)](#52-ports-interfaces)
@@ -443,6 +444,47 @@ admin:
 ```
 
 The manager-node constraint is mandatory: only Swarm manager nodes can execute service management commands through the Docker API. On a single-node Swarm, the one node is both manager and worker, so this constraint is always satisfiable.
+
+### 4.5 Dashboard Architecture: Engine-Contributed Widgets
+
+The dashboard follows a progressive, engine-driven model inspired by microfrontend architecture:
+
+```
+Dashboard Shell (M3)
+┌──────────────────────────────────────────────┐
+│  void-nav-bar                                │
+├──────────┬───────────────────────────────────┤
+│          │  Widget Grid                      │
+│  Sidebar │  ┌─────────┐  ┌─────────┐        │
+│          │  │ Apps     │  │ Traefik │        │
+│  (nav)   │  │ Widget   │  │ Widget  │        │
+│          │  │ (M4)     │  │ (M6)    │        │
+│          │  ├─────────┤  ├─────────┤        │
+│          │  │ Postgres │  │ Actions │        │
+│          │  │ Widget   │  │ Widget  │        │
+│          │  │ (M8)     │  │ (M5)    │        │
+│          │  └─────────┘  └─────────┘        │
+└──────────┴───────────────────────────────────┘
+```
+
+**Widget Registration:**
+Each engine registers its dashboard widget via a Rails engine initializer:
+```ruby
+# engines/harbour_master-apps/lib/harbour_master/apps/engine.rb
+initializer "harbour_master.apps.dashboard_widgets" do
+  HarbourMaster::Dashboard.register_widget(
+    engine: :apps,
+    partial: "harbour_master/apps/widgets/summary",
+    position: :primary,
+    priority: 10
+  )
+end
+```
+
+The dashboard controller collects registered widgets and renders them in the layout. Engines are decoupled — removing an engine simply removes its widget from the dashboard.
+
+**Voidable + Module Federation:**
+Voidable's Light DOM web components and Module Federation support enable each engine to deliver its dashboard widget as a self-contained web component. The dashboard shell imports and composes these components without tight coupling to engine internals.
 
 ---
 

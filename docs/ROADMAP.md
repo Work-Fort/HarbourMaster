@@ -26,13 +26,30 @@ The Go CLI (`hm`) grows alongside HarbourMaster. Every milestone that adds web U
 
 ---
 
+### Progressive Dashboard
+
+The dashboard is a shell that engines populate with their own widgets. Each engine registers dashboard components — summary cards, status indicators, quick actions, and notifications — that appear on the root dashboard page. This follows the microfrontend pattern: engines are independently deployable units that contribute UI to a shared surface.
+
+This maps to how Voidable (the project's UI library) supports Module Federation — each engine can deliver its own web components that the dashboard shell composes at runtime. As engines are built (M4-M9), the dashboard grows richer without modifying the shell.
+
+The dashboard shell (M3) provides:
+- Application layout (navigation, sidebar, content area)
+- Widget mounting points with a registration API
+- System-level status (Docker socket, PostgreSQL connectivity)
+
+Each engine provides:
+- A dashboard widget (summary card with key metrics)
+- Optional: quick-action buttons, notification badges, alert banners
+
+---
+
 ## Milestone Dependency Chain
 
 ```
 M0: Foundation (Current)
  └─▶ M1: Go CLI (Bootstrap)
       └─▶ M2: Authentication
-           └─▶ M3: Dashboard
+           └─▶ M3: Dashboard Shell
                 └─▶ M4: Apps Engine (Read-Only)
                      └─▶ M5: Apps Engine (Write Operations)
                           └─▶ M6: Traefik Engine (Read + HTTP Provider)
@@ -41,7 +58,7 @@ M0: Foundation (Current)
                                          └─▶ M9: Postgres Engine (Backup/Restore)
 ```
 
-Auth is a cross-cutting concern and belongs early in the dependency chain. All authentication strategies (local, SAML, OIDC) are delivered in M2 so that every subsequent milestone inherits a complete, tested authentication layer. The Dashboard in M3 is purely a system health UI — it assumes authentication is already done.
+Auth is a cross-cutting concern and belongs early in the dependency chain. All authentication strategies (local, SAML, OIDC) are delivered in M2 so that every subsequent milestone inherits a complete, tested authentication layer. The Dashboard Shell in M3 delivers the layout and widget mounting infrastructure — it assumes authentication is already done. Engines then progressively populate the dashboard with their own widgets (M4-M9).
 
 ---
 
@@ -118,20 +135,23 @@ All authentication — local password auth, SAML 2.0 SSO, and OpenID Connect SSO
 
 ---
 
-## Milestone 3: Dashboard
+## Milestone 3: Dashboard Shell
 
-The first functional UI increment of the HarbourMaster web application. Authentication is already complete from M2, so this milestone focuses purely on system health visibility. Operators get a web dashboard that shows basic system health, replacing the need to SSH into the server and run `docker service ls` or `pg_isready` manually.
+The dashboard shell — the container that engines will populate with widgets. Authentication is already complete from M2, so this milestone focuses on delivering the application layout, empty widget mounting points, and basic system-level status. This is the shell, not the content. Engines progressively contribute dashboard widgets starting in M4.
 
-- **Delivers:** A web-based system status dashboard showing whether the Docker socket is reachable, whether PostgreSQL is up and accepting connections, and basic service counts. Fully protected by the authentication system delivered in M2. Deployed alongside the example-app in Docker Swarm.
+- **Delivers:** The dashboard shell: application layout (Voidable `void-nav-bar`, sidebar navigation, content area), empty widget slots with a registration API for engines to mount into, and basic system status (Docker socket reachable, PostgreSQL up and accepting connections). Fully protected by the authentication system delivered in M2. Deployed alongside the example-app in Docker Swarm.
 - **Builds:**
-  - `DashboardController#show` — system status checks (Docker socket connectivity, PostgreSQL health via `pg_isready`, service count from Docker API)
-  - Application layout with Voidable `void-nav-bar`, `void-card` for status cards, `void-status-dot` for health indicators
+  - `DashboardController#show` — renders widget grid from registered engine widgets, plus system status checks (Docker socket connectivity, PostgreSQL health via `pg_isready`)
+  - `HarbourMaster::Dashboard` module — widget registration API (`register_widget`, `registered_widgets`) that engines use to contribute dashboard components
+  - Application layout with Voidable `void-nav-bar`, sidebar, content area with widget mounting points
+  - System status cards with `void-card` and `void-status-dot` for Docker and PostgreSQL health indicators
   - Docker initializer (`config/initializers/docker.rb`) — Docker API connectivity check on boot
   - CLI: `hm status` — system health summary from terminal (Docker socket, PostgreSQL, service counts)
 - **Tests:**
   - Integration: Docker socket connectivity check, PostgreSQL health check
-  - Controller request: GET /dashboard returns 200 with status cards, unauthenticated requests redirect to login
-  - System (Capybara + Cuprite): Dashboard renders with status cards after login
+  - Unit: Widget registration API accepts and returns widget definitions
+  - Controller request: GET /dashboard returns 200 with system status cards, unauthenticated requests redirect to login
+  - System (Capybara + Cuprite): Dashboard renders with layout and system status after login
   - CLI: `hm status` integration tests
 - **Docs:** Update ARCHITECTURE.md dashboard section. Add dashboard usage documentation.
 - **Example-app:** Unchanged — all scripts remain functional. The example-app deploys and operates identically with or without the admin service.
@@ -143,7 +163,7 @@ The first functional UI increment of the HarbourMaster web application. Authenti
 
 The Apps engine gains read-only visibility into all Docker Swarm services. Operators can see every service, its replicas, health status, and live logs from the browser instead of running `docker service ls`, `docker service ps`, and `docker service logs` over SSH.
 
-- **Delivers:** A services dashboard listing all Swarm services with their image, replica counts (desired vs running), health status, and last update time. A detail view for each service showing individual tasks/containers and their states. Live log tailing via Turbo Streams — operators can watch service logs in real time from the browser.
+- **Delivers:** A services dashboard listing all Swarm services with their image, replica counts (desired vs running), health status, and last update time. A detail view for each service showing individual tasks/containers and their states. Live log tailing via Turbo Streams — operators can watch service logs in real time from the browser. **Dashboard widget:** a "Services" summary card on the root dashboard — service count, health overview across all services.
 - **Builds:**
   - `ContainerOrchestrator` port — `list_services`, `service_status`, `stream_logs` methods
   - `DockerSwarmAdapter` — implements `ContainerOrchestrator` using `docker-api` gem for service listing and Faraday Unix socket client for log streaming
@@ -174,7 +194,7 @@ The Apps engine gains read-only visibility into all Docker Swarm services. Opera
 
 The Apps engine gains write capabilities. Operators can scale services, trigger rolling deployments with new image tags, and roll back to previous versions — all through the browser with audit logging.
 
-- **Delivers:** Scale controls on the service detail page (change replica count). Deploy controls (update image tag to trigger rolling deployment). Rollback button to revert to the previous service specification. Full audit logging of every write operation with operator identity, timestamp, action, and parameters.
+- **Delivers:** Scale controls on the service detail page (change replica count). Deploy controls (update image tag to trigger rolling deployment). Rollback button to revert to the previous service specification. Full audit logging of every write operation with operator identity, timestamp, action, and parameters. **Dashboard widget:** a "Recent Actions" widget on the root dashboard — last 5 audit log entries, quick-action buttons (scale, deploy).
 - **Builds:**
   - `ContainerOrchestrator` port additions — `scale_service`, `deploy_service`, `rollback_service` methods
   - `DockerSwarmAdapter` write methods — scale via Docker API service update, deploy via image update, rollback via `PreviousSpec`
@@ -203,7 +223,7 @@ The Apps engine gains write capabilities. Operators can scale services, trigger 
 
 The Traefik engine implements the HTTP provider endpoint and read-only configuration display. Traefik polls HarbourMaster for its dynamic configuration instead of reading from `dynamic.yml`. Operators can see the current Traefik configuration (routers, middlewares, TLS) in the browser.
 
-- **Delivers:** An HTTP provider endpoint (`GET /traefik/provider`) that returns YAML configuration to Traefik. A configuration dashboard showing current routers, middleware chains, and TLS certificate details. Configuration versioning — every config state is saved with a version number, timestamp, and the operator who made the change.
+- **Delivers:** An HTTP provider endpoint (`GET /traefik/provider`) that returns YAML configuration to Traefik. A configuration dashboard showing current routers, middleware chains, and TLS certificate details. Configuration versioning — every config state is saved with a version number, timestamp, and the operator who made the change. **Dashboard widget:** a "Routing" widget on the root dashboard — router count, active middlewares, TLS cert expiry warning.
 - **Builds:**
   - `ProxyConfigProvider` port — `current_config`, `apply_config`, `config_versions`, `rollback_to` methods
   - `TraefikHttpAdapter` — DB-backed implementation of ProxyConfigProvider, reads/writes configuration from `harbour_master_traefik_configurations` table
@@ -237,7 +257,7 @@ The Traefik engine implements the HTTP provider endpoint and read-only configura
 
 The Traefik engine gains write capabilities. Operators can modify rate limits, add/remove middleware, manage TLS certificates, and roll back configuration changes — all through the browser.
 
-- **Delivers:** Rate limit editing (requests/period, burst size) via the UI. Middleware management (add, edit, remove middleware chains). TLS certificate management (upload new certs, view expiry dates, rotate certificates). Configuration diff view (compare any two versions). Rollback to any previous configuration version.
+- **Delivers:** Rate limit editing (requests/period, burst size) via the UI. Middleware management (add, edit, remove middleware chains). TLS certificate management (upload new certs, view expiry dates, rotate certificates). Configuration diff view (compare any two versions). Rollback to any previous configuration version. **Dashboard widget:** config change notifications on the root dashboard.
 - **Builds:**
   - `UpdateRateLimit` domain service — modifies rateLimit middleware parameters, creates new config version
   - `RotateCertificate` domain service — updates TLS certificate paths, triggers Traefik reload via config version bump
@@ -263,7 +283,7 @@ The Traefik engine gains write capabilities. Operators can modify rate limits, a
 
 The Postgres engine provides real-time database health visibility. Operators can see PostgreSQL status, connection counts, disk usage, and server metrics in the browser instead of running `psql` queries or checking `pg_isready` over SSH.
 
-- **Delivers:** A database health dashboard showing PostgreSQL version, connectivity status, active/max connections, database size, and server uptime. Real-time health indicator on the main dashboard. Warning alerts when connection count is high or disk usage exceeds thresholds.
+- **Delivers:** A database health dashboard showing PostgreSQL version, connectivity status, active/max connections, database size, and server uptime. Real-time health indicator on the main dashboard. Warning alerts when connection count is high or disk usage exceeds thresholds. **Dashboard widget:** a "Database" widget on the root dashboard — connection count, disk usage, replication status.
 - **Builds:**
   - `BackupManager` port — `check_health` method (backup methods stubbed for Milestone 9)
   - `BarmanAdapter` — implements `check_health` via direct `pg` gem queries (Barman not yet required for health checks)
@@ -291,7 +311,7 @@ The Postgres engine provides real-time database health visibility. Operators can
 
 The Postgres engine gains full Barman integration for backup management. Operators can list backups, trigger new backups, monitor backup progress, configure retention policies, and run guided restore workflows — all through the browser.
 
-- **Delivers:** Backup catalog showing all backups with type (full/incremental), status, size, and timestamps. Create backup button (full or incremental). Restore workflow with safety confirmations (scales services to zero, restores, verifies, scales back). Retention policy configuration (retention window, minimum redundancy, WAL retention). Live progress updates during backup and restore operations via Turbo Streams.
+- **Delivers:** Backup catalog showing all backups with type (full/incremental), status, size, and timestamps. Create backup button (full or incremental). Restore workflow with safety confirmations (scales services to zero, restores, verifies, scales back). Retention policy configuration (retention window, minimum redundancy, WAL retention). Live progress updates during backup and restore operations via Turbo Streams. **Dashboard widget:** a "Backups" widget on the root dashboard — last backup time, next scheduled, backup health.
 - **Builds:**
   - `BarmanCli` wrapper — thin `Open3.capture3` wrapper with `Dry::Monads::Result` returns, timeout handling
   - `BarmanAdapter` full implementation — `list_backups`, `create_backup`, `restore_backup`, `current_retention_policy`, `update_retention_policy`
