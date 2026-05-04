@@ -24,17 +24,19 @@ This guarantee is enforced by a simple rule: every pull request that modifies ex
 
 ```
 M0: Foundation (Current)
- └─▶ M1: Dashboard + Auth
-      └─▶ M2: Apps Engine (Read-Only)
-           └─▶ M3: Apps Engine (Write Operations)
-                └─▶ M4: Traefik Engine (Read + HTTP Provider)
-                     └─▶ M5: Traefik Engine (Write Operations)
-                          └─▶ M6: Postgres Engine (Health + Monitoring)
-                               └─▶ M7: Postgres Engine (Backup/Restore)
-                                    └─▶ M8: SSO Authentication
-                                         └─▶ M9: Go CLI (Bootstrap)
+ └─▶ M1: Go CLI (Bootstrap)
+      └─▶ M2: Authentication
+           └─▶ M3: Dashboard
+                └─▶ M4: Apps Engine (Read-Only)
+                     └─▶ M5: Apps Engine (Write Operations)
+                          └─▶ M6: Traefik Engine (Read + HTTP Provider)
+                               └─▶ M7: Traefik Engine (Write Operations)
+                                    └─▶ M8: Postgres Engine (Health + Monitoring)
+                                         └─▶ M9: Postgres Engine (Backup/Restore)
                                               └─▶ M10: Go CLI (Operations)
 ```
+
+Auth is a cross-cutting concern and belongs early in the dependency chain. All authentication strategies (local, SAML, OIDC) are delivered in M2 so that every subsequent milestone inherits a complete, tested authentication layer. The Dashboard in M3 is purely a system health UI — it assumes authentication is already done.
 
 ---
 
@@ -51,36 +53,86 @@ The current state of the project. Everything needed to deploy the example-app to
 
 ---
 
-## Milestone 1: Dashboard + Auth
+## Milestone 1: Go CLI (Bootstrap)
 
-The first functional increment of HarbourMaster. Operators get a login-protected web dashboard that shows basic system health, replacing the need to SSH into the server and run `docker service ls` or `pg_isready` manually.
+The first milestone to build after Foundation. The CLI solves the chicken-and-egg problem: Docker Swarm must be running before HarbourMaster can deploy, but HarbourMaster is what manages Docker Swarm. A single Go binary with no runtime dependencies on the target server is the entry point for the entire system — it bootstraps Docker Swarm, creates networks, generates secrets, and deploys the stack. Everything else depends on the infrastructure this CLI sets up.
 
-- **Delivers:** A web-based system status dashboard showing whether the Docker socket is reachable, whether PostgreSQL is up and accepting connections, and basic service counts. Protected by local authentication (email + password). Deployed alongside the example-app in Docker Swarm.
+- **Delivers:** `harbourmaster init` — single command to bootstrap an entire Docker Swarm deployment from scratch. `harbourmaster generate-certs` — generate self-signed TLS certificates or CSRs. `harbourmaster status` — verify deployment health. A statically compiled binary with no runtime dependencies — copy it to a fresh server and run it.
 - **Builds:**
-  - `AdminUser` model with `has_secure_password`, migration, validations
+  - Go module at `cli/` directory with `go.mod`
+  - Cobra command structure: `harbourmaster` root, `init`, `generate-certs`, `status` subcommands
+  - `init` command sequence: check Docker installed, `docker swarm init --advertise-addr 127.0.0.1`, create overlay networks, generate and store Docker secrets (Rails master key, admin master key, PostgreSQL password), create host directories (`/srv/certs`, `/srv/backups/postgres`, `/srv/barman`), pull Docker images, deploy stack via `docker stack deploy`, wait for all services healthy, create initial admin user via rake task
+  - `generate-certs` command: self-signed cert generation (replaces `generate-self-signed-cert.sh`), CSR generation (replaces `generate-csr.sh`)
+  - `status` command: check Swarm status, list services with health, verify Traefik routing, test PostgreSQL connectivity
+  - Docker SDK client (`github.com/docker/docker/client`) for Swarm operations
+  - Graceful error handling with clear messages at each step
+  - Cross-compilation targets: `linux/amd64`, `linux/arm64`
+- **Tests:**
+  - Unit: Command argument parsing, certificate generation logic, secret generation
+  - Integration: Docker SDK calls with test Docker daemon (CI uses Docker-in-Docker)
+  - E2E: Full `harbourmaster init` against a clean Docker installation
+- **Docs:** Add CLI installation and usage documentation. Update DEPLOYMENT.md to reference CLI as the recommended bootstrap method while keeping manual steps as an alternative. Add CLI architecture section to ARCHITECTURE.md.
+- **Example-app:** Simplifies initial setup that currently requires following DEPLOYMENT.md manually. The CLI automates what operators previously did by hand. Manual deployment remains fully documented and functional.
+- **Depends on:** Milestone 0.
+
+---
+
+## Milestone 2: Authentication
+
+All authentication — local password auth, SAML 2.0 SSO, and OpenID Connect SSO — is delivered in a single milestone. Auth is a cross-cutting concern that every subsequent milestone depends on. Splitting it across early and late milestones would mean building features for months on a partial auth layer, then retrofitting SSO later. Instead, the full `AuthenticationPort` with all three adapters ships here, so every controller added from M3 onward inherits a complete, tested authentication system with strategy selection via a single environment variable.
+
+- **Delivers:** Complete authentication system with three strategies selectable via `AUTH_STRATEGY` environment variable (`local`, `saml`, `oidc`). Local authentication with email + password. SAML 2.0 SSO integration (Okta, Azure AD, ADFS). OpenID Connect SSO integration (Google Workspace, Auth0, Keycloak). JIT (Just-In-Time) user provisioning for SSO users. IP allowlisting. Login rate limiting. Login page with Voidable components that adapts to show SSO buttons when SSO is configured. `admin:create_user` rake task for seeding admin users.
+- **Builds:**
+  - `AdminUser` model with `has_secure_password`, migration, validations, `provider` and `uid` columns for SSO users, `sso_user?` method, unique index on `[provider, uid]`
+  - `AuthenticationPort` — `authenticate`, `provider_name`, `sso?` interface methods
+  - `LocalAuthAdapter` — password auth via `has_secure_password`, implements `AuthenticationPort`
+  - `SamlAuthAdapter` — OmniAuth SAML strategy, finds or creates `AdminUser` by provider+uid, implements `AuthenticationPort`
+  - `OidcAuthAdapter` — OmniAuth OIDC strategy, finds or creates `AdminUser` by provider+uid, implements `AuthenticationPort`
+  - `config/initializers/authentication.rb` — strategy selection from `AUTH_STRATEGY` env var, instantiates the correct adapter
+  - `config/initializers/omniauth.rb` — OmniAuth provider configuration from Rails credentials
   - `SessionsController` — login/logout with session management
+  - `OmniauthCallbacksController` — handles SSO callback, establishes session
   - `ApplicationController` — `require_authentication` and `enforce_ip_allowlist` before_action filters
   - `LoginRateLimiter` concern — 5/min per IP, 10/hour per email
-  - `DashboardController#show` — system status checks (Docker socket connectivity, PostgreSQL health via `pg_isready`, service count from Docker API)
-  - Application layout with Voidable `void-nav-bar`, `void-card` for status cards, `void-status-dot` for health indicators, `void-alert` for flash messages
   - `admin:create_user` rake task for seeding admin users
-  - Docker initializer (`config/initializers/docker.rb`) — Docker API connectivity check on boot
+  - Login view with Voidable components (`void-input`, `void-button`, `void-alert` for flash messages) — shows SSO button when `AUTH_STRATEGY` is `saml` or `oidc`
+  - SSO configuration stored in Rails encrypted credentials (`saml:`, `oidc:` keys)
   - Admin Dockerfile (multi-stage build with `postgresql-client-17`)
   - Admin service definition in docker-stack.yml with Docker socket mount, manager-node constraint, Traefik labels for `admin.APP_DOMAIN`
   - `scripts/init-admin-db.sql` — creates `harbour_master_production` database on first PostgreSQL boot
   - `admin_master_key` Docker secret
 - **Tests:**
-  - Domain: AdminUser validations, password hashing, session management
-  - Controller: Login success/failure, rate limiting enforcement, IP allowlist rejection
-  - System (Capybara + Cuprite): Full login flow, dashboard renders with status cards
-  - Integration: Docker socket connectivity check, PostgreSQL health check
-- **Docs:** Update ARCHITECTURE.md section 4.1 to reflect implemented state. Add HarbourMaster deployment steps to DEPLOYMENT.md. Add "Getting Started" section to HarbourMaster README.
-- **Example-app:** Unchanged — all scripts remain functional, no modifications to docker-stack.yml beyond adding the admin service definition. The example-app deploys and operates identically with or without the admin service.
-- **Depends on:** Milestone 0.
+  - Domain unit: AdminUser validations, password hashing, session management. Each adapter implements `AuthenticationPort`. `LocalAuthAdapter` authenticates correctly. SSO adapters handle OmniAuth auth hash.
+  - Controller request: Login success/failure, rate limiting enforcement, IP allowlist rejection. OmniAuth callback creates session, failure redirects to login.
+  - Shared examples: `AuthenticationPort` compliance spec (all three adapters respond to all port methods)
+  - System (Capybara + Cuprite): Full local login flow, SSO redirect triggers correctly
+  - Security: JIT provisioning creates `AdminUser` with random password, SSO users cannot log in via password form
+- **Docs:** Add authentication configuration guide (local auth setup, SAML setup with Okta/Azure AD, OIDC setup with Google/Auth0). Update ARCHITECTURE.md section 4.1 to reflect implemented state. Update security section of ARCHITECTURE.md. Add troubleshooting section for common SSO issues. Add HarbourMaster deployment steps to DEPLOYMENT.md.
+- **Example-app:** Unchanged — all scripts remain functional, no modifications to docker-stack.yml beyond adding the admin service definition. The example-app deploys and operates identically with or without the admin service. SSO is a HarbourMaster-only feature with no impact on the example-app.
+- **Depends on:** Milestone 1.
 
 ---
 
-## Milestone 2: Apps Engine (Read-Only)
+## Milestone 3: Dashboard
+
+The first functional UI increment of the HarbourMaster web application. Authentication is already complete from M2, so this milestone focuses purely on system health visibility. Operators get a web dashboard that shows basic system health, replacing the need to SSH into the server and run `docker service ls` or `pg_isready` manually.
+
+- **Delivers:** A web-based system status dashboard showing whether the Docker socket is reachable, whether PostgreSQL is up and accepting connections, and basic service counts. Fully protected by the authentication system delivered in M2. Deployed alongside the example-app in Docker Swarm.
+- **Builds:**
+  - `DashboardController#show` — system status checks (Docker socket connectivity, PostgreSQL health via `pg_isready`, service count from Docker API)
+  - Application layout with Voidable `void-nav-bar`, `void-card` for status cards, `void-status-dot` for health indicators
+  - Docker initializer (`config/initializers/docker.rb`) — Docker API connectivity check on boot
+- **Tests:**
+  - Integration: Docker socket connectivity check, PostgreSQL health check
+  - Controller request: GET /dashboard returns 200 with status cards, unauthenticated requests redirect to login
+  - System (Capybara + Cuprite): Dashboard renders with status cards after login
+- **Docs:** Update ARCHITECTURE.md dashboard section. Add dashboard usage documentation.
+- **Example-app:** Unchanged — all scripts remain functional. The example-app deploys and operates identically with or without the admin service.
+- **Depends on:** Milestone 2.
+
+---
+
+## Milestone 4: Apps Engine (Read-Only)
 
 The Apps engine gains read-only visibility into all Docker Swarm services. Operators can see every service, its replicas, health status, and live logs from the browser instead of running `docker service ls`, `docker service ps`, and `docker service logs` over SSH.
 
@@ -105,11 +157,11 @@ The Apps engine gains read-only visibility into all Docker Swarm services. Opera
   - System: Service list page renders, log viewer opens in drawer
 - **Docs:** Add Apps engine usage documentation. Update ARCHITECTURE.md section 4.4 to reflect implemented read-only state.
 - **Example-app:** Unchanged — all scripts remain functional. No modifications to example-app files. Operators can still use `docker service ls` and `docker service logs` directly.
-- **Depends on:** Milestone 1.
+- **Depends on:** Milestone 3.
 
 ---
 
-## Milestone 3: Apps Engine (Write Operations)
+## Milestone 5: Apps Engine (Write Operations)
 
 The Apps engine gains write capabilities. Operators can scale services, trigger rolling deployments with new image tags, and roll back to previous versions — all through the browser with audit logging.
 
@@ -132,11 +184,11 @@ The Apps engine gains write capabilities. Operators can scale services, trigger 
   - Audit: Every write operation creates an AuditLog record
 - **Docs:** Update Apps engine documentation with write operations. Add operational runbook for scaling and deployment via HarbourMaster.
 - **Example-app:** Unchanged — manual deployment via `docker stack deploy` and scaling via `docker service scale` still work. Operators can choose either method. No scripts are affected.
-- **Depends on:** Milestone 2.
+- **Depends on:** Milestone 4.
 
 ---
 
-## Milestone 4: Traefik Engine (Read + HTTP Provider)
+## Milestone 6: Traefik Engine (Read + HTTP Provider)
 
 The Traefik engine implements the HTTP provider endpoint and read-only configuration display. Traefik polls HarbourMaster for its dynamic configuration instead of reading from `dynamic.yml`. Operators can see the current Traefik configuration (routers, middlewares, TLS) in the browser.
 
@@ -164,11 +216,11 @@ The Traefik engine implements the HTTP provider endpoint and read-only configura
   - Integration: Traefik successfully polls the HTTP provider and applies configuration
 - **Docs:** Add Traefik engine documentation. Update ARCHITECTURE.md section 4.3 to reflect HTTP provider implementation. Document migration path from file provider to HTTP provider.
 - **Example-app:** `traefik/dynamic.yml` becomes optional — the HTTP provider takes over dynamic configuration delivery. The file remains in the repository as fallback documentation and for users who deploy without HarbourMaster. No scripts are affected.
-- **Depends on:** Milestone 3.
+- **Depends on:** Milestone 5.
 
 ---
 
-## Milestone 5: Traefik Engine (Write Operations)
+## Milestone 7: Traefik Engine (Write Operations)
 
 The Traefik engine gains write capabilities. Operators can modify rate limits, add/remove middleware, manage TLS certificates, and roll back configuration changes — all through the browser.
 
@@ -188,17 +240,17 @@ The Traefik engine gains write capabilities. Operators can modify rate limits, a
   - System: Edit rate limit flow, rollback to previous config
 - **Docs:** Update Traefik engine documentation with write operations. Add operational runbook for certificate rotation via HarbourMaster.
 - **Example-app:** `scripts/generate-csr.sh` and `scripts/generate-self-signed-cert.sh` become optional — HarbourMaster's TLS certificate management can handle certificate lifecycle. The scripts remain functional for users who deploy without HarbourMaster or prefer CLI-based certificate management.
-- **Depends on:** Milestone 4.
+- **Depends on:** Milestone 6.
 
 ---
 
-## Milestone 6: Postgres Engine (Health + Monitoring)
+## Milestone 8: Postgres Engine (Health + Monitoring)
 
 The Postgres engine provides real-time database health visibility. Operators can see PostgreSQL status, connection counts, disk usage, and server metrics in the browser instead of running `psql` queries or checking `pg_isready` over SSH.
 
 - **Delivers:** A database health dashboard showing PostgreSQL version, connectivity status, active/max connections, database size, and server uptime. Real-time health indicator on the main dashboard. Warning alerts when connection count is high or disk usage exceeds thresholds.
 - **Builds:**
-  - `BackupManager` port — `check_health` method (backup methods stubbed for Milestone 7)
+  - `BackupManager` port — `check_health` method (backup methods stubbed for Milestone 9)
   - `BarmanAdapter` — implements `check_health` via direct `pg` gem queries (Barman not yet required for health checks)
   - `ServerStatus` entity — pg_version, is_ready, connections_active, connections_max, database_size_bytes, uptime_seconds, replication_lag_bytes
   - `CheckServerHealth` domain service — queries PostgreSQL directly for real-time health data
@@ -214,11 +266,11 @@ The Postgres engine provides real-time database health visibility. Operators can
   - Shared examples: BackupManager compliance spec (check_health method)
 - **Docs:** Add Postgres engine health monitoring documentation. Update ARCHITECTURE.md section 4.2 to reflect implemented health monitoring.
 - **Example-app:** Unchanged — no scripts affected. Database health was previously only available via SSH + `psql`.
-- **Depends on:** Milestone 5.
+- **Depends on:** Milestone 7.
 
 ---
 
-## Milestone 7: Postgres Engine (Backup/Restore)
+## Milestone 9: Postgres Engine (Backup/Restore)
 
 The Postgres engine gains full Barman integration for backup management. Operators can list backups, trigger new backups, monitor backup progress, configure retention policies, and run guided restore workflows — all through the browser.
 
@@ -247,58 +299,6 @@ The Postgres engine gains full Barman integration for backup management. Operato
   - System: Backup list page renders, create backup flow, restore confirmation dialog
 - **Docs:** Update Postgres engine documentation with backup/restore operations. Add backup strategy comparison (pg_dumpall vs Barman). Add operational runbook for restore procedures.
 - **Example-app:** `scripts/backup-postgres.sh` and `scripts/restore-postgres.sh` become optional — HarbourMaster's Barman integration provides superior backup management (incremental backups, PITR, backup verification). The scripts remain functional for users who deploy without HarbourMaster or need emergency manual backup/restore.
-- **Depends on:** Milestone 6.
-
----
-
-## Milestone 8: SSO Authentication
-
-HarbourMaster gains enterprise SSO support via SAML 2.0 and OpenID Connect, in addition to the existing local password authentication. Authentication strategy is selected by a single environment variable.
-
-- **Delivers:** SAML 2.0 SSO integration (Okta, Azure AD, ADFS). OpenID Connect SSO integration (Google Workspace, Auth0, Keycloak). Strategy selection via `AUTH_STRATEGY` environment variable (`local`, `saml`, `oidc`). JIT (Just-In-Time) user provisioning — SSO users are created automatically on first login. Login page adapts to show SSO button when SSO is configured.
-- **Builds:**
-  - `AuthenticationPort` — `authenticate`, `provider_name`, `sso?` interface methods
-  - `LocalAuthAdapter` — existing password auth wrapped in the port interface
-  - `SamlAuthAdapter` — OmniAuth SAML strategy, finds or creates AdminUser by provider+uid
-  - `OidcAuthAdapter` — OmniAuth OIDC strategy, finds or creates AdminUser by provider+uid
-  - `OmniauthCallbacksController` — handles SSO callback, establishes session
-  - `config/initializers/authentication.rb` — strategy selection from `AUTH_STRATEGY` env var
-  - `config/initializers/omniauth.rb` — OmniAuth provider configuration from Rails credentials
-  - `AdminUser` model additions — `provider` and `uid` columns for SSO users, `sso_user?` method
-  - Migration: add `provider` and `uid` to `admin_users`, unique index on `[provider, uid]`
-  - Login view update — shows SSO button when `AUTH_STRATEGY` is `saml` or `oidc`
-  - SSO configuration stored in Rails encrypted credentials (`saml:`, `oidc:` keys)
-- **Tests:**
-  - Domain unit: Each adapter implements AuthenticationPort, LocalAuthAdapter authenticates correctly, SSO adapters handle OmniAuth auth hash
-  - Controller request: OmniAuth callback creates session, failure redirects to login
-  - System: Local login still works, SSO redirect triggers correctly
-  - Security: JIT provisioning creates AdminUser with random password, SSO users cannot log in via password form
-- **Docs:** Add SSO configuration guide (SAML setup, OIDC setup). Update security section of ARCHITECTURE.md. Add troubleshooting section for common SSO issues.
-- **Example-app:** Unchanged — SSO is a HarbourMaster-only feature with no impact on the example-app deployment or scripts.
-- **Depends on:** Milestone 7.
-
----
-
-## Milestone 9: Go CLI (Bootstrap)
-
-A Go-based CLI tool that automates the initial server bootstrap. Currently, operators follow DEPLOYMENT.md manually to initialize Docker Swarm, create networks, generate secrets, and deploy the stack. The CLI replaces this multi-step manual process with a single command.
-
-- **Delivers:** `harbourmaster init` — single command to bootstrap an entire Docker Swarm deployment from scratch. `harbourmaster generate-certs` — generate self-signed TLS certificates or CSRs. `harbourmaster status` — verify deployment health. A statically compiled binary with no runtime dependencies.
-- **Builds:**
-  - Go module at `cli/` directory with `go.mod`
-  - Cobra command structure: `harbourmaster` root, `init`, `generate-certs`, `status` subcommands
-  - `init` command sequence: check Docker installed, `docker swarm init --advertise-addr 127.0.0.1`, create overlay networks, generate and store Docker secrets (Rails master key, admin master key, PostgreSQL password), create host directories (`/srv/certs`, `/srv/backups/postgres`, `/srv/barman`), pull Docker images, deploy stack via `docker stack deploy`, wait for all services healthy, create initial admin user via rake task
-  - `generate-certs` command: self-signed cert generation (replaces `generate-self-signed-cert.sh`), CSR generation (replaces `generate-csr.sh`)
-  - `status` command: check Swarm status, list services with health, verify Traefik routing, test PostgreSQL connectivity
-  - Docker SDK client (`github.com/docker/docker/client`) for Swarm operations
-  - Graceful error handling with clear messages at each step
-  - Cross-compilation targets: `linux/amd64`, `linux/arm64`
-- **Tests:**
-  - Unit: Command argument parsing, certificate generation logic, secret generation
-  - Integration: Docker SDK calls with test Docker daemon (CI uses Docker-in-Docker)
-  - E2E: Full `harbourmaster init` against a clean Docker installation
-- **Docs:** Add CLI installation and usage documentation. Update DEPLOYMENT.md to reference CLI as the recommended bootstrap method while keeping manual steps as an alternative. Add CLI architecture section to ARCHITECTURE.md.
-- **Example-app:** Simplifies initial setup that currently requires following DEPLOYMENT.md manually. The CLI automates what operators previously did by hand. Manual deployment remains fully documented and functional.
 - **Depends on:** Milestone 8.
 
 ---
@@ -375,11 +375,11 @@ This table tracks when each example-app script becomes optional (HarbourMaster p
 
 | Script | Purpose | Becomes Optional | Replacement | Status |
 |--------|---------|-----------------|-------------|--------|
-| `scripts/backup-postgres.sh` | Full logical backup via pg_dumpall | Milestone 7 | Barman integration (full + incremental + PITR) | Active |
-| `scripts/restore-postgres.sh` | Restore from pg_dumpall backup | Milestone 7 | Guided restore workflow with safety checks | Active |
-| `scripts/generate-csr.sh` | Generate CSR for production TLS cert | Milestone 5 | TLS certificate management UI | Active |
-| `scripts/generate-self-signed-cert.sh` | Generate self-signed cert for development | Milestone 5 | TLS certificate management UI + CLI generate-certs | Active |
-| `traefik/dynamic.yml` | Traefik dynamic configuration | Milestone 4 | HTTP provider endpoint (GET /traefik/provider) | Active |
+| `scripts/backup-postgres.sh` | Full logical backup via pg_dumpall | Milestone 9 | Barman integration (full + incremental + PITR) | Active |
+| `scripts/restore-postgres.sh` | Restore from pg_dumpall backup | Milestone 9 | Guided restore workflow with safety checks | Active |
+| `scripts/generate-csr.sh` | Generate CSR for production TLS cert | Milestone 7 | TLS certificate management UI | Active |
+| `scripts/generate-self-signed-cert.sh` | Generate self-signed cert for development | Milestone 7 | TLS certificate management UI + CLI generate-certs | Active |
+| `traefik/dynamic.yml` | Traefik dynamic configuration | Milestone 6 | HTTP provider endpoint (GET /traefik/provider) | Active |
 
 **Legend:**
 - **Active** — Script is the primary method; HarbourMaster does not yet replace it
