@@ -21,7 +21,7 @@ The `cli-bootstrap` capability provides the `hm` Go CLI that takes a fresh Ubunt
 ### Deploy (`hm deploy`)
 
 - REQ-10: The system SHALL deploy a Docker stack from a compose file specified via `--stack-file`, using the Docker Engine SDK (`github.com/docker/docker/client`); the system SHALL NOT shell out to the `docker` binary.
-- REQ-11: The system SHALL inject the environment variables `APP_DOMAIN` (sourced from `--domain`, default `localhost`), `POSTGRES_PASSWORD` (sourced from `--postgres-password` or the `HM_POSTGRES_PASSWORD` env var; the system SHALL NOT attempt to read the value back from Swarm, which is impossible by Docker's design), and `APP_IMAGE` (sourced from `--image`, required) into the deploy environment so that compose-style `${VAR}` interpolation in the stack file resolves correctly. The CLI SHALL perform interpolation client-side using `compose-go` (the Swarm daemon does not interpolate `${VAR}` tokens).
+- REQ-11: The system SHALL inject the environment variables `APP_DOMAIN` (sourced from `--domain`, default `localhost`) and `POSTGRES_PASSWORD` into the deploy environment so that compose-style `${VAR}` interpolation in the stack file resolves correctly. `POSTGRES_PASSWORD` SHALL be sourced from the `--postgres-password` flag or, when the flag is absent, the `HM_POSTGRES_PASSWORD` environment variable; the system SHALL NOT attempt to read the value back from the Swarm Raft store (Docker secrets are write-only by design) and SHALL NOT cache the plaintext value to disk. The CLI SHALL perform interpolation client-side using `compose-go` (the Swarm daemon does not interpolate `${VAR}` tokens). `APP_IMAGE` injection is governed by REQ-22.
 - REQ-12: The system SHALL wait for every service in the deployed stack to converge to `running_replicas == desired_replicas`, and (where a service defines a `healthcheck` block) for the most recent task per replica to report `Status.Health.Status == "healthy"`, within a configurable timeout sourced from `--timeout` (default: `120s`).
 - REQ-13: The system SHALL print a per-service status table to stdout including the columns: service name, `running/desired` replicas, task state, and health value (literal `healthy`, `unhealthy`, or `-` when no healthcheck is defined).
 
@@ -38,6 +38,7 @@ The `cli-bootstrap` capability provides the `hm` Go CLI that takes a fresh Ubunt
 - REQ-19: The system SHALL never write secret material (Rails master key, PostgreSQL password, private key bytes) to stdout, stderr, the config file, or any log line, in any verbosity mode.
 - REQ-20: The system SHALL compile as a fully static binary with `CGO_ENABLED=0` for the targets `linux/amd64` and `linux/arm64`; build invocation SHALL go through a `mise` task (`mise run build`) and SHALL NOT require raw `go build` invocations from operators or CI.
 - REQ-21: The system SHALL negotiate the Docker Engine API version with the daemon at startup via `client.WithAPIVersionNegotiation()`; the system SHALL support any Docker Engine API ≥ `v1.44` (Docker 29.x ships `v1.47`).
+- REQ-22: The system SHALL inject the environment variable `APP_IMAGE` into the deploy environment used by the compose-go interpolation pre-pass; the value SHALL be sourced from the `--image` flag of `hm deploy`, which SHALL be a required flag (invocations omitting it SHALL exit with code `1` and an actionable error). `APP_IMAGE` is the canonical hook through which the example-app stack (and any operator-authored stack) parameterizes the application container image without editing the stack file.
 
 ## Scenarios
 
@@ -295,3 +296,20 @@ The `cli-bootstrap` capability provides the `hm` Go CLI that takes a fresh Ubunt
 - WHEN any `hm` subcommand initializes its Docker client
 - THEN the system SHALL construct the Docker client with `client.WithAPIVersionNegotiation()`
 - AND the system SHALL successfully complete API calls to that daemon without specifying a hardcoded API version
+
+### REQ-22: APP_IMAGE injection from --image
+
+#### Scenario: Deploy with --image injects APP_IMAGE
+- GIVEN a stack file at `/srv/example-app/docker-stack.yml` containing the literal token `${APP_IMAGE}` in any service's `image:` field
+- AND the operator has run `hm init` successfully
+- AND the operator passes `--postgres-password <value>` (or sets `HM_POSTGRES_PASSWORD`)
+- WHEN the operator runs `hm deploy --stack-file /srv/example-app/docker-stack.yml --image ghcr.io/org/docker-deployment:abc123`
+- THEN the system SHALL include the entry `APP_IMAGE=ghcr.io/org/docker-deployment:abc123` in the environment passed to the compose-go interpolation pre-pass
+- AND the resulting `swarm.ServiceSpec.TaskTemplate.ContainerSpec.Image` for the parameterized service(s) SHALL equal `ghcr.io/org/docker-deployment:abc123`
+- AND the system SHALL exit with code `0` once all services converge
+
+#### Scenario: Deploy without --image fails fast
+- GIVEN any stack file
+- WHEN the operator runs `hm deploy --stack-file <path>` without supplying `--image`
+- THEN the system SHALL print exactly `Error: --image is required` to stderr
+- AND the system SHALL exit with code `1`
